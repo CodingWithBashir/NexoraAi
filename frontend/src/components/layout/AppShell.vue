@@ -14,7 +14,7 @@ const tasks = useTasks()
 const route = useRoute()
 const router = useRouter()
 
-/* Breakpoints (DESIGN_SYSTEM.md §7): mobile < 768 ≤ tablet < 1180 ≤ desktop */
+/* Breakpoints (design/design-system/README.md §7): mobile < 768 ≤ tablet < 1180 ≤ desktop */
 const width = ref(window.innerWidth)
 const onResize = () => (width.value = window.innerWidth)
 const isMobile = computed(() => width.value < 768)
