@@ -1,0 +1,153 @@
+export type TaskStatus = 'planning' | 'running' | 'awaiting_approval' | 'completed' | 'failed' | 'queued' | 'paused'
+export type StepStatus = 'done' | 'active' | 'pending' | 'failed' | 'skipped'
+export type ToolKind = 'browser' | 'terminal' | 'editor' | 'search' | 'file' | 'email' | 'python' | 'think' | 'http'
+
+export interface PlanStep {
+  id: string
+  title: string
+  status: StepStatus
+}
+
+export interface TaskEvent {
+  id: string
+  stepId: string
+  kind: ToolKind
+  label: string
+  detail?: string
+  time: string
+  status: 'done' | 'active' | 'failed'
+}
+
+export interface ApprovalRequest {
+  title: string
+  description: string
+  tool: string
+  risk: 'low' | 'medium' | 'high'
+  payload: string
+}
+
+export interface Task {
+  id: string
+  title: string
+  prompt: string
+  status: TaskStatus
+  tags: string[]
+  model: string
+  createdAt: string
+  updatedAt: string
+  duration?: string
+  steps: PlanStep[]
+  events: TaskEvent[]
+  approval?: ApprovalRequest
+  error?: { message: string; detail: string }
+  result?: { summary: string; artifacts: { name: string; type: string; size: string }[] }
+  live?: boolean
+}
+
+export interface Citation {
+  id: number
+  title: string
+  domain: string
+  url: string
+  snippet: string
+  relevance: number
+  color: string
+}
+
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  createdAt: string
+  thoughtFor?: number
+  tools?: { kind: ToolKind; label: string }[]
+  attachments?: { name: string; type: string; size: string }[]
+  streaming?: boolean
+  feedback?: 'up' | 'down'
+}
+
+export interface Conversation {
+  id: string
+  title: string
+  model: string
+  updatedAt: string
+  group: 'Today' | 'Yesterday' | 'Previous 7 days' | 'Older'
+  pinned?: boolean
+  messages: ChatMessage[]
+}
+
+export interface ModelInfo {
+  id: string
+  name: string
+  provider: string
+  tier: 'fast' | 'balanced' | 'reasoning' | 'local'
+  description: string
+  context: string
+  speed: number
+  quality: number
+  cost: string
+  capabilities: string[]
+  enabled: boolean
+}
+
+export interface FileItem {
+  id: string
+  name: string
+  type: 'folder' | 'pdf' | 'docx' | 'xlsx' | 'png' | 'md' | 'py' | 'csv' | 'json' | 'html' | 'txt'
+  size: string
+  modified: string
+  source: string
+  folder: string
+  starred?: boolean
+}
+
+export interface ToolInfo {
+  id: string
+  name: string
+  description: string
+  category: 'Web' | 'Code' | 'Files' | 'Communication' | 'Data' | 'Media'
+  permission: 'auto' | 'ask' | 'blocked'
+  uses: number
+  enabled: boolean
+  icon: string
+}
+
+export interface ToolRun {
+  id: string
+  tool: string
+  action: string
+  task: string
+  status: 'success' | 'error' | 'running' | 'denied'
+  duration: string
+  time: string
+}
+
+export interface MemoryFact {
+  id: string
+  text: string
+  category: 'Preference' | 'Profile' | 'Project' | 'Contact' | 'Workflow'
+  source: string
+  confidence: number
+  scope: 'Global' | 'Project'
+  enabled: boolean
+  updated: string
+}
+
+export interface NotificationItem {
+  id: string
+  kind: 'approval' | 'success' | 'error' | 'info'
+  title: string
+  body: string
+  time: string
+  read: boolean
+  to?: string
+}
+
+export interface ActivityLog {
+  id: string
+  time: string
+  level: 'info' | 'warn' | 'error' | 'debug'
+  source: string
+  message: string
+  actor: string
+}
