@@ -8,9 +8,12 @@ import NxEmpty from '@/components/ui/NxEmpty.vue'
 import ApprovalCard from '@/components/agent/ApprovalCard.vue'
 import PlanCard from '@/components/agent/PlanCard.vue'
 import FileIcon from '@/components/ui/FileIcon.vue'
+import MarkdownView from '@/components/agent/MarkdownView.vue'
 import { useTasks } from '@/stores/tasks'
+import { useBackend } from '@/stores/backend'
 import type { Task, TaskStatus } from '@/types'
 
+const backend = useBackend()
 const tasks = useTasks()
 const router = useRouter()
 const filter = ref<'all' | TaskStatus>('all')
@@ -108,9 +111,9 @@ function pick(t: Task) {
 
           <div v-if="selected.result" class="res card">
             <div class="section-label">Result</div>
-            <p>{{ selected.result.summary }}</p>
+            <MarkdownView class="summary-md" :source="selected.result.summary" />
             <div v-for="a in selected.result.artifacts" :key="a.name" class="artifact">
-              <FileIcon :type="a.type" /><span class="grow">{{ a.name }}</span><span class="faint">{{ a.size }}</span><button class="icon-btn icon-btn-sm" aria-label="Download"><Download /></button>
+              <FileIcon :type="a.type" /><span class="grow">{{ a.name }}</span><span class="faint">{{ a.size }}</span><a v-if="backend.online && selected.events.some((e) => e.output !== undefined)" class="icon-btn icon-btn-sm" :href="`/api/tasks/${selected.id}/files/${encodeURI(a.name)}`" :download="a.name.split('/').pop()" aria-label="Download"><Download /></a><button v-else class="icon-btn icon-btn-sm" aria-label="Download" disabled title="Only files from tasks run by the backend can be downloaded"><Download /></button>
             </div>
           </div>
 

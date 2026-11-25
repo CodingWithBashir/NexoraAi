@@ -8,6 +8,8 @@ import NxProgress from '@/components/ui/NxProgress.vue'
 import FileIcon from '@/components/ui/FileIcon.vue'
 import { useTasks } from '@/stores/tasks'
 import { useChat } from '@/stores/chat'
+import { useSettings } from '@/stores/settings'
+import { useUi } from '@/stores/ui'
 import { activityLogs, files } from '@/data/mock'
 
 const tasks = useTasks()
@@ -34,14 +36,18 @@ const pct = (t: (typeof tasks.items)[number]) => (t.steps.filter((s) => s.status
 const currentStep = (t: (typeof tasks.items)[number]) => t.steps.find((s) => s.status === 'active')?.title ?? 'Planning…'
 const recentFiles = files.filter((f) => f.type !== 'folder').slice(0, 4)
 
-function submit(p: { text: string; model: string; agent: boolean }) {
-  if (p.agent) {
-    const t = tasks.create(p.text)
-    router.push(`/tasks/${t.id}`)
-  } else {
-    const c = chat.create(p.model)
-    chat.send(c.id, p.text)
-    router.push(`/chat/${c.id}`)
+async function submit(p: { text: string; model: string; agent: boolean }) {
+  try {
+    if (p.agent) {
+      const t = await tasks.create(p.text, p.model)
+      router.push(`/tasks/${t.id}`)
+    } else {
+      const c = await chat.create(useSettings().modelName(p.model))
+      router.push(`/chat/${c.id}`)
+      chat.send(c.id, p.text, [], p.model)
+    }
+  } catch (e) {
+    useUi().toast(e instanceof Error ? e.message : String(e), 'error')
   }
 }
 onMounted(() => {

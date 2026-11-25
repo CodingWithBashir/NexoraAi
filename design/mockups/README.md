@@ -21,7 +21,7 @@ Fixes made during the compare step (first capture pass):
 
 To regenerate the captures:
 1. Run `npm run dev` in `frontend/`.
-2. Run the capture script described in the repo's `frontend/README.md`.
+2. Run `node scripts/capture-mockups.mjs` from `frontend/`. Setup notes and the optional screen filter are in that script's header comment.
 
 ---
 

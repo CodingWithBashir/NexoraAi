@@ -16,6 +16,8 @@ export interface TaskEvent {
   detail?: string
   time: string
   status: 'done' | 'active' | 'failed'
+  /** Raw tool output (terminal text, file content…) when produced by the backend runtime. */
+  output?: string
 }
 
 export interface ApprovalRequest {

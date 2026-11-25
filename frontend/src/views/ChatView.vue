@@ -8,6 +8,8 @@ import NxLogo from '@/components/ui/NxLogo.vue'
 import { useChat } from '@/stores/chat'
 import { useSettings } from '@/stores/settings'
 import { useTasks } from '@/stores/tasks'
+import { useUi } from '@/stores/ui'
+import { useBackend } from '@/stores/backend'
 
 const chat = useChat()
 const settings = useSettings()
@@ -40,19 +42,33 @@ async function scrollBottom() {
 }
 watch(() => conv.value?.messages[conv.value.messages.length - 1]?.content, scrollBottom)
 watch(convId, scrollBottom, { immediate: true })
+const backend = useBackend()
+watch(
+  () => [backend.online, convId.value] as const,
+  async ([online, id]) => {
+    if (!online) return
+    await chat.load()
+    if (id && !chat.streaming) await chat.open(id).catch(() => router.replace('/chat'))
+  },
+  { immediate: true },
+)
 
-function submit(p: { text: string; model: string; agent: boolean; attachments: { name: string; type: string; size: string }[] }) {
-  if (p.agent && !conv.value) {
-    const t = tasks.create(p.text, settings.modelName(p.model))
-    router.push(`/tasks/${t.id}`)
-    return
+async function submit(p: { text: string; model: string; agent: boolean; attachments: { name: string; type: string; size: string }[] }) {
+  try {
+    if (p.agent && !conv.value) {
+      const t = await tasks.create(p.text, p.model)
+      router.push(`/tasks/${t.id}`)
+      return
+    }
+    let c = conv.value
+    if (!c) {
+      c = await chat.create(settings.modelName(p.model))
+      router.replace(`/chat/${c.id}`)
+    }
+    await chat.send(c.id, p.text, p.attachments, p.model)
+  } catch (e) {
+    useUi().toast(e instanceof Error ? e.message : String(e), 'error')
   }
-  let c = conv.value
-  if (!c) {
-    c = chat.create(settings.modelName(p.model))
-    router.replace(`/chat/${c.id}`)
-  }
-  chat.send(c.id, p.text, p.attachments)
 }
 function del(id: string) {
   chat.remove(id)
@@ -108,7 +124,7 @@ function del(id: string) {
           </div>
         </div>
         <div v-else class="thread">
-          <ChatMessage v-for="m in conv.messages" :key="m.id" :message="m" />
+          <ChatMessage v-for="m in conv.messages" :key="m.id" :message="m" @feedback="(f) => chat.setFeedback(conv!.id, m, f)" />
         </div>
       </div>
 

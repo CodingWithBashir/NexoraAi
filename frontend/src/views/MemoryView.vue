@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { Brain, Plus, Search, Ellipsis, X, Database, FileText, Layers, Clock, Globe, Folder, GitBranch, RefreshCw, Upload, Trash2, Sparkles } from 'lucide-vue-next'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -9,12 +9,23 @@ import NxProgress from '@/components/ui/NxProgress.vue'
 import { knowledgeSources, memoryFacts } from '@/data/mock'
 import type { MemoryFact } from '@/types'
 import { useUi } from '@/stores/ui'
+import { api } from '@/api/client'
+import { useBackend } from '@/stores/backend'
 
 const route = useRoute()
 const ui = useUi()
 const tab = computed(() => route.params.tab as string)
 const enabled = ref(true)
 const facts = ref<MemoryFact[]>(structuredClone(memoryFacts))
+const backend = useBackend()
+onMounted(async () => {
+  if (backend.online) facts.value = await api.get<MemoryFact[]>('/memory')
+})
+const body = (f: MemoryFact) => ({ text: f.text, category: f.category, scope: f.scope, enabled: f.enabled })
+function toggleFact(f: MemoryFact, v: boolean) {
+  f.enabled = v
+  if (backend.online) api.put(`/memory/${f.id}`, body(f)).catch((e) => ui.toast(String(e), 'error'))
+}
 const q = ref('')
 const cat = ref('All')
 const editing = ref<MemoryFact | null>(null)
@@ -33,15 +44,23 @@ function addFact() {
   editing.value = f
   draft.value = { ...f }
 }
-function save() {
+async function save() {
   if (!draft.value || !editing.value) return
-  const i = facts.value.findIndex((f) => f.id === draft.value!.id)
-  if (i >= 0) facts.value[i] = { ...draft.value, updated: 'now' }
-  else facts.value.unshift({ ...draft.value })
+  let saved: MemoryFact = { ...draft.value, updated: 'now' }
+  const i = facts.value.findIndex((f) => f.id === saved.id)
+  try {
+    if (backend.online) saved = i >= 0 ? await api.put<MemoryFact>(`/memory/${saved.id}`, body(saved)) : await api.post<MemoryFact>('/memory', body(saved))
+  } catch (e) {
+    ui.toast(e instanceof Error ? e.message : String(e), 'error')
+    return
+  }
+  if (i >= 0) facts.value[i] = saved
+  else facts.value.unshift(saved)
   editing.value = null
   ui.toast('Memory saved', 'success')
 }
-function remove(id: string) {
+async function remove(id: string) {
+  if (backend.online && facts.value.some((f) => f.id === id)) await api.del(`/memory/${id}`).catch(() => {})
   facts.value = facts.value.filter((f) => f.id !== id)
   editing.value = null
 }
@@ -107,7 +126,7 @@ const srcIcon: Record<string, unknown> = { Folder, Website: Globe, PDF: FileText
                 <div class="faint f-src">{{ f.source }} · {{ f.scope }} · updated {{ f.updated }}</div>
               </div>
               <div class="conf hide-sm" :title="`Confidence ${Math.round(f.confidence * 100)}%`"><NxProgress :value="f.confidence * 100" :tone="f.confidence > 0.85 ? 'success' : 'warning'" :height="3" /></div>
-              <NxToggle v-model="f.enabled" size="sm" label="Enabled" @click.stop />
+              <NxToggle :model-value="f.enabled" size="sm" label="Enabled" @click.stop @update:model-value="(v: boolean) => toggleFact(f, v)" />
               <button class="icon-btn icon-btn-sm" aria-label="More" @click.stop><Ellipsis /></button>
             </div>
           </div>

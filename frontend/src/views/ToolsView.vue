@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { Wrench, Search, Plus, Plug, Globe, Terminal, SquareTerminal, FolderOpen, Mail, Calendar, Sheet, Webhook, ImagePlus, FileText, CreditCard } from 'lucide-vue-next'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -7,17 +7,37 @@ import NxTabs from '@/components/ui/NxTabs.vue'
 import NxToggle from '@/components/ui/NxToggle.vue'
 import NxStatus from '@/components/ui/NxStatus.vue'
 import { toolRuns, tools as seed } from '@/data/mock'
-import type { ToolInfo } from '@/types'
+import type { ToolInfo, ToolRun } from '@/types'
+import { api } from '@/api/client'
+import { useBackend } from '@/stores/backend'
+import { useUi } from '@/stores/ui'
 
 const route = useRoute()
 const tab = computed(() => route.params.tab as string)
 const tools = ref<ToolInfo[]>(structuredClone(seed))
+const history = ref<ToolRun[]>(structuredClone(toolRuns))
+const backend = useBackend()
+async function refresh() {
+  if (!backend.online) return
+  ;[tools.value, history.value] = await Promise.all([api.get<ToolInfo[]>('/tools'), api.get<ToolRun[]>('/tool-runs')])
+}
+onMounted(refresh)
+/** Permissions are enforced by the backend agent runtime, so persist every change. */
+async function update(t: ToolInfo, patch: Partial<Pick<ToolInfo, 'permission' | 'enabled'>>) {
+  Object.assign(t, patch)
+  if (!backend.online) return
+  try {
+    Object.assign(t, await api.patch<ToolInfo>(`/tools/${t.id}`, patch))
+  } catch (e) {
+    useUi().toast(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
 const q = ref('')
 const cat = ref('All')
 const status = ref('all')
 const cats = ['All', 'Web', 'Code', 'Files', 'Communication', 'Data', 'Media']
 const filtered = computed(() => tools.value.filter((t) => (cat.value === 'All' || t.category === cat.value) && (t.name + t.description).toLowerCase().includes(q.value.toLowerCase())))
-const runs = computed(() => toolRuns.filter((r) => status.value === 'all' || r.status === status.value))
+const runs = computed(() => history.value.filter((r) => status.value === 'all' || r.status === status.value))
 const iconMap: Record<string, unknown> = { Globe, Search, Terminal, SquareTerminal, FolderOpen, Mail, Calendar, Sheet, Webhook, ImagePlus, FileText, CreditCard }
 const icon = (n: string) => iconMap[n] ?? Wrench
 const permLabel = { auto: 'Auto', ask: 'Requires approval', blocked: 'Blocked' }
@@ -32,7 +52,7 @@ const permTone = { auto: 'pill-success', ask: 'pill-warning', blocked: 'pill-dan
         <button class="btn btn-primary"><Plus />Custom tool</button>
       </template>
       <template #tabs>
-        <NxTabs :tabs="[{ id: 'directory', label: 'Directory', count: tools.length, to: '/tools/directory' }, { id: 'history', label: 'Execution history', count: toolRuns.length, to: '/tools/history' }]" />
+        <NxTabs :tabs="[{ id: 'directory', label: 'Directory', count: tools.length, to: '/tools/directory' }, { id: 'history', label: 'Execution history', count: history.length, to: '/tools/history' }]" />
       </template>
     </PageHeader>
 
@@ -50,11 +70,11 @@ const permTone = { auto: 'pill-success', ask: 'pill-warning', blocked: 'pill-dan
                 <div class="tname">{{ t.name }}</div>
                 <div class="faint" style="font-size: 11.5px">{{ t.category }}</div>
               </div>
-              <NxToggle v-model="t.enabled" :disabled="t.permission === 'blocked'" :label="`Enable ${t.name}`" />
+              <NxToggle :model-value="t.enabled" :disabled="t.permission === 'blocked'" :label="`Enable ${t.name}`" @update:model-value="(v: boolean) => update(t, { enabled: v })" />
             </div>
             <p class="muted tdesc">{{ t.description }}</p>
             <div class="row tfoot">
-              <select v-model="t.permission" class="select perm" :aria-label="`${t.name} permission`">
+              <select :value="t.permission" class="select perm" @change="update(t, { permission: ($event.target as HTMLSelectElement).value as ToolInfo['permission'] })" :aria-label="`${t.name} permission`">
                 <option value="auto">Auto</option><option value="ask">Requires approval</option><option value="blocked">Blocked</option>
               </select>
               <span class="perm-dot" :class="permTone[t.permission]" :title="permLabel[t.permission]" />

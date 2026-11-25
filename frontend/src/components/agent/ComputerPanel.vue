@@ -21,7 +21,12 @@ const ev = computed(() => props.task.events[evIndex.value])
 const isLive = computed(() => props.task.live && evIndex.value === props.task.events.length - 1 && props.task.status === 'running')
 
 const kindToTab: Record<string, Tab> = { browser: 'browser', search: 'browser', terminal: 'terminal', python: 'terminal', editor: 'editor', file: 'files', email: 'editor', think: 'editor', http: 'terminal' }
-watch(ev, (e) => { if (e) tab.value = kindToTab[e.kind] ?? 'browser' }, { immediate: true })
+watch(ev, (e) => {
+  if (!e) return
+  // Live (backend) file writes carry the file content — show it in the editor rather than the file list.
+  if (e.kind === 'file' && e.output !== undefined && e.label !== 'Listing files') tab.value = 'editor'
+  else tab.value = kindToTab[e.kind] ?? 'browser'
+}, { immediate: true })
 
 const tabs = [
   { id: 'browser' as Tab, label: 'Browser', icon: Globe },
@@ -66,8 +71,35 @@ const termLines = computed(() => {
     { t: 'out', s: 'Ticketo      29.0' },
     { t: 'ok', s: '✓ wrote data/pricing.csv (23 rows)' },
   ]
+  const e = ev.value
+  if (e?.output !== undefined && (e.kind === 'terminal' || e.kind === 'python')) {
+    const lines = e.output.split('\n')
+    const cmd = lines[0]?.startsWith('$ ') ? lines.shift()!.slice(2) : (e.detail ?? '')
+    return [{ t: 'cmd', s: cmd }, ...lines.map((s) => ({ t: e.status === 'failed' || /^(Traceback|Error|\[exit)/.test(s) ? 'err' : 'out', s }))]
+  }
   if (props.task.error) return [{ t: 'cmd', s: 'npm run build' }, ...props.task.error.detail.split('\n').map((s) => ({ t: s.startsWith('✗') || s.startsWith('error') ? 'err' : 'out', s }))]
   return base
+})
+/** Tasks run by the backend carry real tool output; show that instead of the demo sandbox. */
+const isBackend = computed(() => props.task.events.some((e) => e.output !== undefined))
+const ext = (n: string) => n.split('.').pop()?.toLowerCase() ?? 'txt'
+const editorFile = computed(() => {
+  if (!isBackend.value) return null
+  for (let i = evIndex.value; i >= 0; i--) {
+    const e = props.task.events[i]
+    if (e.kind === 'file' && e.output !== undefined && e.detail && /\.[a-z0-9]+$/i.test(e.detail)) return { name: e.detail, content: e.output }
+  }
+  return { name: 'untitled', content: '' }
+})
+const codeLang = computed(() => {
+  const x = ext(editorFile.value?.name ?? '')
+  return x === 'py' ? 'python' : x === 'js' || x === 'ts' || x === 'vue' ? 'js' : x === 'sh' ? 'bash' : null
+})
+const liveFiles = computed(() => {
+  const names = new Set<string>()
+  for (const a of props.task.result?.artifacts ?? []) names.add(a.name)
+  for (const e of props.task.events.slice(0, evIndex.value + 1)) if (e.kind === 'file' && e.label === 'Creating file' && e.detail) names.add(e.detail)
+  return [...names].sort().map((name) => ({ name, type: ext(name) }))
 })
 const sandboxFiles = [
   { name: 'data', type: 'folder' },
@@ -115,14 +147,17 @@ const sandboxFiles = [
 
       <!-- Editor -->
       <div v-else-if="tab === 'editor'" class="ed">
-        <div class="ed-tab"><FileIcon type="py" :size="13" />normalize.py<span class="faint">· modified</span></div>
-        <pre class="ed-code"><code><span v-for="(line, i) in code.split('\n')" :key="i" class="ln"><span class="no">{{ i + 1 }}</span><span v-html="highlight(line, 'python') || ' '" /></span></code></pre>
+        <div v-if="editorFile" class="ed-tab"><FileIcon :type="ext(editorFile.name)" :size="13" />{{ editorFile.name }}</div>
+        <div v-else class="ed-tab"><FileIcon type="py" :size="13" />normalize.py<span class="faint">· modified</span></div>
+        <pre v-if="editorFile" class="ed-code"><code><span v-for="(line, i) in editorFile.content.split('\n')" :key="i" class="ln"><span class="no">{{ i + 1 }}</span><span v-if="codeLang" v-html="highlight(line, codeLang) || ' '" /><span v-else>{{ line || ' ' }}</span></span></code></pre>
+        <pre v-else class="ed-code"><code><span v-for="(line, i) in code.split('\n')" :key="i" class="ln"><span class="no">{{ i + 1 }}</span><span v-html="highlight(line, 'python') || ' '" /></span></code></pre>
       </div>
 
       <!-- Files -->
       <div v-else class="fl">
         <div class="section-label" style="padding: 12px 14px 6px">~/task</div>
-        <div v-for="f in sandboxFiles" :key="f.name" class="fl-row"><FileIcon :type="f.type" :size="15" /><span>{{ f.name }}</span></div>
+        <div v-if="isBackend && !liveFiles.length" class="fl-row faint">No files yet</div>
+        <div v-for="f in isBackend ? liveFiles : sandboxFiles" :key="f.name" class="fl-row"><FileIcon :type="f.type" :size="15" /><span>{{ f.name }}</span></div>
       </div>
     </div>
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Share2, Ellipsis, Pause, Square, RotateCcw, Download, Monitor, MessageSquare, CircleCheck, CircleX, Copy, PanelRight } from 'lucide-vue-next'
+import { ArrowLeft, Share2, Ellipsis, Pause, Play, Square, RotateCcw, Download, Monitor, MessageSquare, CircleCheck, CircleX, Copy, PanelRight } from 'lucide-vue-next'
 import PlanCard from '@/components/agent/PlanCard.vue'
 import ExecutionTimeline from '@/components/agent/ExecutionTimeline.vue'
 import ApprovalCard from '@/components/agent/ApprovalCard.vue'
@@ -10,15 +10,23 @@ import PromptComposer from '@/components/agent/PromptComposer.vue'
 import NxStatus from '@/components/ui/NxStatus.vue'
 import NxEmpty from '@/components/ui/NxEmpty.vue'
 import FileIcon from '@/components/ui/FileIcon.vue'
+import MarkdownView from '@/components/agent/MarkdownView.vue'
 import NxLogo from '@/components/ui/NxLogo.vue'
 import { useTasks } from '@/stores/tasks'
+import { useBackend } from '@/stores/backend'
 import { useUi } from '@/stores/ui'
 
 const route = useRoute()
 const router = useRouter()
+const backend = useBackend()
 const tasks = useTasks()
 const ui = useUi()
 const task = computed(() => tasks.byId(route.params.id as string))
+async function retryTask() {
+  if (!task.value) return
+  const id = await tasks.retry(task.value.id)
+  if (id && id !== task.value.id) router.push(`/tasks/${id}`)
+}
 const selectedEvent = ref<string | undefined>()
 const view = ref<'chat' | 'computer'>('chat')
 const computerOpen = ref(true)
@@ -61,9 +69,10 @@ function onSteer(p: { text: string }) {
           </div>
           <div class="faint td-sub"><span class="mono">{{ task.id }}</span> · {{ task.model }} · started {{ task.createdAt }}<template v-if="task.duration"> · took {{ task.duration }}</template></div>
         </div>
-        <template v-if="task.status === 'running'">
-          <button class="btn btn-ghost btn-sm hide-md"><Pause />Pause</button>
-          <button class="btn btn-ghost btn-sm hide-md"><Square />Stop</button>
+        <template v-if="['running', 'paused', 'awaiting_approval', 'planning'].includes(task.status)">
+          <button v-if="task.status === 'paused'" class="btn btn-ghost btn-sm hide-md" @click="tasks.resume(task.id)"><Play />Resume</button>
+          <button v-else class="btn btn-ghost btn-sm hide-md" :disabled="task.status !== 'running'" @click="tasks.pause(task.id)"><Pause />Pause</button>
+          <button class="btn btn-ghost btn-sm hide-md" @click="tasks.stop(task.id)"><Square />Stop</button>
         </template>
         <button class="icon-btn" aria-label="Share"><Share2 /></button>
         <button class="icon-btn" aria-label="More"><Ellipsis /></button>
@@ -94,7 +103,7 @@ function onSteer(p: { text: string }) {
             <p>{{ task.error.message }}</p>
             <pre>{{ task.error.detail }}</pre>
             <div class="row">
-              <button class="btn btn-primary btn-sm" @click="tasks.retry(task.id)"><RotateCcw />Retry from failed step</button>
+              <button class="btn btn-primary btn-sm" @click="retryTask"><RotateCcw />Retry from failed step</button>
               <button class="btn btn-secondary btn-sm">Let Nexora fix it</button>
               <button class="btn btn-ghost btn-sm"><Copy />Copy log</button>
             </div>
@@ -102,12 +111,12 @@ function onSteer(p: { text: string }) {
 
           <section v-if="task.status === 'completed' && task.result" class="outcome done">
             <header class="row"><CircleCheck class="oi" /><strong>Task completed</strong><span class="spacer" /><span class="faint">{{ task.duration }}</span></header>
-            <p>{{ task.result.summary }}</p>
+            <MarkdownView class="summary-md" :source="task.result.summary" />
             <div v-if="task.result.artifacts.length" class="artifacts">
               <div v-for="a in task.result.artifacts" :key="a.name" class="artifact">
                 <FileIcon :type="a.type" :size="18" />
                 <div class="grow"><div class="truncate">{{ a.name }}</div><div class="faint" style="font-size: 11px">{{ a.size }}</div></div>
-                <button class="icon-btn icon-btn-sm" aria-label="Download"><Download /></button>
+                <a v-if="backend.online && task.events.some((e) => e.output !== undefined)" class="icon-btn icon-btn-sm" :href="`/api/tasks/${task.id}/files/${encodeURI(a.name)}`" :download="a.name.split('/').pop()" aria-label="Download"><Download /></a><button v-else class="icon-btn icon-btn-sm" aria-label="Download" disabled title="Only files from tasks run by the backend can be downloaded"><Download /></button>
               </div>
             </div>
           </section>

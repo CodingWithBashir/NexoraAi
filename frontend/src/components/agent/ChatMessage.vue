@@ -8,6 +8,9 @@ import FileIcon from '@/components/ui/FileIcon.vue'
 import NxLogo from '@/components/ui/NxLogo.vue'
 
 const props = defineProps<{ message: ChatMessage }>()
+const emit = defineEmits<{ feedback: [value: ChatMessage['feedback']] }>()
+/** Clicking the active thumb again clears the rating. */
+const rate = (v: 'up' | 'down') => emit('feedback', props.message.feedback === v ? undefined : v)
 const showThought = ref(false)
 const copied = ref(false)
 function copy() {
@@ -46,8 +49,8 @@ function copy() {
         <MarkdownView v-else :source="message.content" :streaming="message.streaming" />
         <div v-if="!message.streaming" class="actions">
           <button class="icon-btn icon-btn-sm" :title="copied ? 'Copied' : 'Copy'" aria-label="Copy" @click="copy"><Check v-if="copied" /><Copy v-else /></button>
-          <button class="icon-btn icon-btn-sm" :class="{ active: message.feedback === 'up' }" title="Good response" aria-label="Good response" @click="message.feedback = 'up'"><ThumbsUp /></button>
-          <button class="icon-btn icon-btn-sm" :class="{ active: message.feedback === 'down' }" title="Bad response" aria-label="Bad response" @click="message.feedback = 'down'"><ThumbsDown /></button>
+          <button class="icon-btn icon-btn-sm" :class="{ active: message.feedback === 'up' }" title="Good response" aria-label="Good response" @click="rate('up')"><ThumbsUp /></button>
+          <button class="icon-btn icon-btn-sm" :class="{ active: message.feedback === 'down' }" title="Bad response" aria-label="Bad response" @click="rate('down')"><ThumbsDown /></button>
           <button class="icon-btn icon-btn-sm" title="Regenerate" aria-label="Regenerate"><RotateCcw /></button>
         </div>
       </div>

@@ -8,6 +8,7 @@ import NotificationCenter from './NotificationCenter.vue'
 import NxLogo from '@/components/ui/NxLogo.vue'
 import { useUi } from '@/stores/ui'
 import { useTasks } from '@/stores/tasks'
+import { useBackend } from '@/stores/backend'
 
 const ui = useUi()
 const tasks = useTasks()
@@ -36,7 +37,11 @@ function onKey(e: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('resize', onResize)
   window.addEventListener('keydown', onKey)
-  tasks.startSimulation()
+  useBackend()
+    .connect()
+    .then((online) => {
+      if (!online) tasks.startSimulation()
+    })
 })
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)

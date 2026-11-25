@@ -2,11 +2,16 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { tasks as seed } from '@/data/mock'
 import type { Task, TaskEvent, ToolKind } from '@/types'
+import { api } from '@/api/client'
+import { useBackend } from './backend'
+import { useSettings } from './settings'
 import { useUi } from './ui'
 
 /**
- * Simulated agent runtime. Mirrors the event contract the Python backend
- * will stream over SSE/WebSocket: plan → events → approval? → result | error.
+ * Tasks store. Two modes:
+ *  - online: the Python backend runs the agent; snapshots arrive over SSE (`upsert`).
+ *  - offline: a built-in simulation with the same contract (plan → events → approval? → result | error),
+ *    so the UI is fully explorable without a server.
  */
 const script: { step: string; kind: ToolKind; label: string; detail: string }[] = [
   { step: 's3', kind: 'terminal', label: 'Running', detail: 'python normalize.py' },
@@ -34,8 +39,35 @@ export const useTasks = defineStore('tasks', () => {
   let cursor = 1
   let timer: number | undefined
 
+  const online = () => useBackend().online
+
+  function replaceAll(list: Task[]) {
+    items.value = list
+    stopSimulation()
+  }
+
+  function upsert(t: Task) {
+    const i = items.value.findIndex((x) => x.id === t.id)
+    if (i >= 0) items.value[i] = t
+    else items.value.unshift(t)
+  }
+
+  function stopSimulation() {
+    if (timer) window.clearInterval(timer)
+    timer = undefined
+  }
+
+  async function act(id: string, action: string, ok: string, body?: unknown) {
+    try {
+      upsert(await api.post<Task>(`/tasks/${id}/${action}`, body))
+      if (ok) useUi().toast(ok, 'success')
+    } catch (e) {
+      useUi().toast(e instanceof Error ? e.message : String(e), 'error')
+    }
+  }
+
   function startSimulation() {
-    if (timer) return
+    if (timer || online()) return
     timer = window.setInterval(tick, 4200)
   }
 
@@ -75,7 +107,8 @@ export const useTasks = defineStore('tasks', () => {
     t.updatedAt = 'just now'
   }
 
-  function approve(id: string) {
+  function approve(id: string, alwaysAllow = false) {
+    if (online()) return act(id, 'approve', 'Approved — Nexora is continuing the task', { alwaysAllow })
     const t = byId(id)
     if (!t) return
     t.approval = undefined
@@ -90,6 +123,7 @@ export const useTasks = defineStore('tasks', () => {
   }
 
   function deny(id: string) {
+    if (online()) return act(id, 'deny', 'Action denied')
     const t = byId(id)
     if (!t) return
     t.approval = undefined
@@ -102,7 +136,18 @@ export const useTasks = defineStore('tasks', () => {
     useUi().toast('Action denied — task paused', 'info')
   }
 
-  function retry(id: string) {
+  async function retry(id: string): Promise<string | undefined> {
+    if (online()) {
+      try {
+        const t = await api.post<Task>(`/tasks/${id}/retry`)
+        upsert(t)
+        useUi().toast(`Retrying as ${t.id}`, 'info')
+        return t.id
+      } catch (e) {
+        useUi().toast(e instanceof Error ? e.message : String(e), 'error')
+        return
+      }
+    }
     const t = byId(id)
     if (!t) return
     t.status = 'running'
@@ -113,9 +158,19 @@ export const useTasks = defineStore('tasks', () => {
     })
     t.events.push({ id: 'e' + Date.now(), stepId: 's2', kind: 'terminal', label: 'Retrying', detail: 'npm run build', time: now(), status: 'active' })
     useUi().toast('Retrying from the failed step', 'info')
+    return id
   }
 
-  function create(prompt: string, model = 'Nexora Pro'): Task {
+  const pause = (id: string) => (online() ? act(id, 'pause', 'Paused') : useUi().toast('Paused (demo)', 'info'))
+  const resume = (id: string) => (online() ? act(id, 'resume', 'Resumed') : useUi().toast('Resumed (demo)', 'info'))
+  const stop = (id: string) => (online() ? act(id, 'stop', 'Stopped') : useUi().toast('Stopped (demo)', 'info'))
+
+  async function create(prompt: string, model = 'nexora-pro'): Promise<Task> {
+    if (online()) {
+      const t = await api.post<Task>('/tasks', { prompt, model })
+      upsert(t)
+      return t
+    }
     const id = 'NX-' + (149 + items.value.filter((t) => Number(t.id.slice(3)) >= 149).length)
     const t: Task = {
       id,
@@ -123,7 +178,7 @@ export const useTasks = defineStore('tasks', () => {
       prompt,
       status: 'planning',
       tags: ['New'],
-      model,
+      model: useSettings().modelName(model),
       createdAt: now().slice(0, 5),
       updatedAt: 'just now',
       steps: [],
@@ -147,5 +202,5 @@ export const useTasks = defineStore('tasks', () => {
     return t
   }
 
-  return { items, byId, counts, active, startSimulation, approve, deny, retry, create }
+  return { items, byId, counts, active, startSimulation, replaceAll, upsert, approve, deny, retry, pause, resume, stop, create }
 })
