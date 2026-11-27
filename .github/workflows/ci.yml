@@ -58,9 +58,20 @@ jobs:
         with:
           context: backend
           push: false
+          load: true
           tags: nexora-api:ci
           cache-from: type=gha,scope=api
           cache-to: type=gha,mode=max,scope=api
+      - name: Smoke-test the API image (health + real Chromium page load)
+        run: |
+          docker run -d --name api -p 8000:8000 nexora-api:ci
+          for i in $(seq 1 30); do curl -fsS localhost:8000/api/health && break; sleep 2; done
+          curl -fsS localhost:8000/api/health
+          curl -fsS -X POST localhost:8000/api/browser/ci/open -H 'content-type: application/json' \
+            -d '{"url":"https://example.com"}' | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['title'], d; print('browser ok:', d['title'])"
+      - name: API logs
+        if: always()
+        run: docker logs api || true
       - name: Build web image
         uses: docker/build-push-action@v6
         with:
