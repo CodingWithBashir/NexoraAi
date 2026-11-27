@@ -1,7 +1,8 @@
 # Nexora API — FastAPI + agent runtime + headless Chromium (Playwright).
 #   docker build -t nexora-api backend
 #   docker run -p 8000:8000 -v nexora-data:/data -e NEXORA_LLM_BASE_URL=... nexora-api
-FROM python:3.12-slim
+# Debian bookworm: an OS Playwright officially supports for `install --with-deps`.
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -15,8 +16,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install -r requirements.txt "psycopg[binary]>=3.1" \
- && playwright install --with-deps chromium \
+RUN pip install -r requirements.txt "psycopg[binary]>=3.1"
+RUN python -m playwright install --with-deps chromium \
  && rm -rf /var/lib/apt/lists/*
 
 COPY app ./app
