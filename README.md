@@ -20,20 +20,37 @@ npm run dev            # http://localhost:5173, proxies /api to the backend
 
 With no model configured, the backend runs in **demo mode**. The planner is scripted, but the tools really run, so the whole agent loop works offline. Set `NEXORA_LLM_BASE_URL`, `NEXORA_LLM_API_KEY` and `NEXORA_LLM_MODEL` to use any OpenAI-compatible model. See [`backend/README.md`](backend/README.md).
 
-The frontend also works without the backend: it falls back to seed data and simulated task runs.
+The frontend also works without the backend. It falls back to labelled sample data and simulated task runs.
+
+## What it does
+
+- **Autonomous tasks**: plan → tool calls → approvals → files, streamed live. You can steer a running task or send follow-ups that continue it.
+- **Real tools**: Python, shell, files, web search, page fetches, and a **headless Chromium browser** whose screenshots appear in the Computer panel. Code can run in throwaway **Docker containers**.
+- **Your documents**: upload PDF, DOCX, XLSX or CSV files to a task or chat. A **knowledge base** with BM25 search gives cited answers (`[K1]`).
+- **Research**: multi-source research runs that produce a cited `report.md`.
+- **Projects**: an editor and terminal on real folders. Ask the agent for a change, review per-file diffs, then apply them.
+- **Automations**: multi-step workflows on a schedule, run by a built-in scheduler.
+- **Costs and safety**: tokens and cost per task, monthly and per-task budgets, per-tool permissions, and an audit log.
+- **Sharing and accounts**: read-only replay links, plus optional Supabase sign-in with per-user data and Postgres persistence.
+- Voice input, global search (⌘K), dark and light themes, and desktop, tablet and mobile layouts.
+
+## Deploy
+
+`docker compose up --build`, or put the frontend on Vercel and the API on a container host. See [`docs/DEPLOY.md`](docs/DEPLOY.md).
 
 ## Repository
 
 | Path | What's there |
 | --- | --- |
 | `frontend/` | Vue 3 + TypeScript app: dashboard, chat, agent tasks, browser, research, files, projects, memory, tools, automations, models, settings; dark and light themes; desktop, tablet and mobile layouts |
-| `backend/` | FastAPI agent runtime, tools, approval gate, SSE streams, JSON persistence, tests |
+| `backend/` | FastAPI agent runtime, tools, browser, knowledge base, scheduler, auth, persistence, tests |
+| `docs/`, `deploy/`, `docker-compose.yml`, `.github/workflows/` | Deployment guide, env template, Compose stack, CI |
 | `design/` | Design system, component specs, reference index (`design/REFERENCE_INDEX.md`), original concept mockups and implementation captures |
 
 ## Checks
 
 ```bash
-cd backend && .venv/bin/pytest -q && .venv/bin/ruff check app tests
+cd backend && .venv/bin/pytest -q && .venv/bin/ruff check app tests && .venv/bin/ruff format --check app tests
 cd frontend && npm run build      # vue-tsc type-check + production build
 ```
 

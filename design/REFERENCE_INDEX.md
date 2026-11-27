@@ -200,7 +200,7 @@ Two kinds of original visuals exist. They are labelled separately so that no ima
 - `original/browser/browser-workspace.png`: the image model rendered real third-party brand marks (Amazon and Google tabs, an Amazon product page). The implementation deliberately uses **fictional** sites only (`Deskly`, `TechDaily`, a Nexora search page) in `MockWebPage.vue`.
 - `original/browser/browser-workspace.png` and `original/files/file-manager-preview.png`: these show off-brand logo variants (an "N" tile and an "N" glyph) and simplified sidebars. The single source of truth for the mark and the shell is the hexagon gradient logo (`NxLogo.vue`) with the standard `AppSidebar`.
 
-Concept mockups that could **not** be generated: memory, tool directory, automation editor, security settings, light dashboard and mobile layout. The image tool's 10-per-turn limit was reached each time. These screens are covered by implementation captures only. The corresponding `references/original/<area>/` folders contain a `PENDING.md` note.
+The memory, tool directory, automation editor, security settings, light dashboard and mobile layout mockups could not be generated in the first pass, because the image tool's 10-per-turn limit was reached. They were generated in a later pass, together with two extra screens: Models & usage settings and a tablet dashboard. Every planned concept mockup now exists. AI mockups can contain garbled small text or invented labels (for example "Workflows" and "Agents" in the automation mockup's sidebar). The implementation captures in `mockups/` remain the source of truth.
 
 ### Screen coverage (brief 6C)
 
@@ -228,30 +228,29 @@ Concept mockups that could **not** be generated: memory, tool directory, automat
 | 20 | Project workspace | `projects/project-workspace.png` | `projects/impl-project-workspace.png`, `projects/impl-projects-list.png` | `ProjectWorkspaceView.vue`, `ProjectsView.vue` |
 | 21 | Project file explorer | `projects/project-workspace.png` | `projects/impl-project-workspace.png`, `projects/impl-project-git.png` | `ProjectWorkspaceView.vue` |
 | 22 | Code terminal | `projects/project-workspace.png` | `projects/impl-project-workspace.png` | `ProjectWorkspaceView.vue` |
-| 23 | Memory dashboard | ⏳ pending | `memory/impl-memory-overview.png` | `MemoryView.vue` |
-| 24 | Memory facts | ⏳ pending | `memory/impl-memory-facts-edit.png` | `MemoryView.vue` |
-| 25 | Knowledge base | ⏳ pending | `memory/impl-knowledge-base.png` | `MemoryView.vue` |
-| 26 | Tool directory | ⏳ pending | `tools/impl-tool-directory.png` | `ToolsView.vue` |
-| 27 | Tool history | ⏳ pending | `tools/impl-tool-history.png` | `ToolsView.vue` |
-| 28 | Automation editor | ⏳ pending | `automations/impl-automation-editor.png`, `automations/impl-automations-list.png` | `AutomationEditorView.vue` |
+| 23 | Memory dashboard | `memory/memory-knowledge.png` (tabs) | `memory/impl-memory-overview.png` | `MemoryView.vue` |
+| 24 | Memory facts | — | `memory/impl-memory-facts-edit.png` | `MemoryView.vue` |
+| 25 | Knowledge base | `memory/memory-knowledge.png` | `memory/impl-knowledge-base.png` | `MemoryView.vue` |
+| 26 | Tool directory | `tools/tools-permissions.png` | `tools/impl-tool-directory.png` | `ToolsView.vue` |
+| 27 | Tool history | — | `tools/impl-tool-history.png` | `ToolsView.vue` |
+| 28 | Automation editor | `automations/automation-builder.png` | `automations/impl-automation-editor.png`, `automations/impl-automations-list.png` | `AutomationEditorView.vue` |
 | 29 | Model selection | — | `settings/impl-model-picker.png`, `settings/impl-settings-models.png` | `ModelPicker.vue`, `ModelSettings.vue` |
 | 30 | Model configuration | — | `settings/impl-settings-models.png` (lower section) | `ModelSettings.vue` |
 | 31 | General settings | — | `settings/impl-settings-general.png` | `GeneralSettings.vue` |
-| 32 | Security settings | ⏳ pending | `settings/impl-settings-security.png` | `SecuritySettings.vue` |
+| 32 | Security settings | `settings/settings-security.png` (also `settings/settings-models-usage.png`) | `settings/impl-settings-security.png` | `SecuritySettings.vue` |
 | 33 | Browser permissions | — | `settings/impl-settings-permissions.png` | `BrowserPermissions.vue` |
 | 34 | Storage | — | `settings/impl-settings-storage.png` | `StorageSettings.vue` |
 | 35 | Diagnostics | — | `settings/impl-settings-diagnostics.png` | `DiagnosticsSettings.vue` |
 | 36 | Activity logs | — | `settings/impl-settings-activity-logs.png` | `ActivityLogs.vue` |
-| 37 | Light theme | ⏳ pending | `dashboard/impl-dashboard-light.png`, `identity/impl-light-execution.png`, `identity/impl-light-research.png`, `identity/impl-light-project.png` | `tokens.css` `[data-theme='light']` |
+| 37 | Light theme | `dashboard/dashboard-light.png` | `dashboard/impl-dashboard-light.png`, `identity/impl-light-execution.png`, `identity/impl-light-research.png`, `identity/impl-light-project.png` | `tokens.css` `[data-theme='light']` |
 | 38 | Dark theme | `identity/nexora-identity-board.png` | all non-`light` captures | `tokens.css` (default) |
 | 39 | Global search | — | `identity/impl-global-search.png` | `CommandPalette.vue` |
 | 40 | Notification center | — | `identity/impl-notification-center.png` | `NotificationCenter.vue` |
 | 41 | Desktop layout | `dashboard/dashboard-dark.png` | `responsive/impl-desktop-collapsed-sidebar.png` + all 1440px captures | `AppShell.vue` |
 | 42 | Tablet layout | — | `responsive/impl-tablet-dashboard.png`, `responsive/impl-tablet-task.png` | `AppShell.vue` (rail) |
-| 43 | Mobile layout | ⏳ pending | `responsive/impl-mobile-*.png` (6 captures, incl. nav drawer and light) | `AppShell.vue` (top bar + tab bar) |
+| 43 | Mobile layout | `responsive/mobile-task.png` (also `responsive/tablet-dashboard.png`) | `responsive/impl-mobile-*.png` (6 captures, incl. nav drawer and light) | `AppShell.vue` (top bar + tab bar) |
 
 **Legend**
 - "—" means no concept mockup was planned, because the screen shares its layout with the one above it.
-- "⏳ pending" means a concept mockup was attempted but could not be generated because of the image limit.
 
 See `design-system/README.md` for tokens, `components/README.md` for component specs and `mockups/README.md` for per-screen layout specs.

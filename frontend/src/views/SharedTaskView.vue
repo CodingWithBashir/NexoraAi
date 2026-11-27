@@ -9,7 +9,7 @@ import MarkdownView from '@/components/agent/MarkdownView.vue'
 import NxStatus from '@/components/ui/NxStatus.vue'
 import NxLogo from '@/components/ui/NxLogo.vue'
 import FileIcon from '@/components/ui/FileIcon.vue'
-import { api } from '@/api/client'
+import { api, apiUrl } from '@/api/client'
 import { useUi } from '@/stores/ui'
 import type { Task, TaskMessage } from '@/types'
 
@@ -26,7 +26,7 @@ const loading = ref(true)
 const selectedEvent = ref<string | undefined>()
 const view = ref<'task' | 'computer'>('task')
 
-const shareFile = (path: string) => `/api/share/${encodeURIComponent(token.value)}/files/${path.split('/').map(encodeURIComponent).join('/')}`
+const shareFile = (path: string) => apiUrl(`/share/${encodeURIComponent(token.value)}/files/${path.split('/').map(encodeURIComponent).join('/')}`)
 
 onMounted(async () => {
   try {

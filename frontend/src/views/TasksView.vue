@@ -9,6 +9,7 @@ import ApprovalCard from '@/components/agent/ApprovalCard.vue'
 import PlanCard from '@/components/agent/PlanCard.vue'
 import FileIcon from '@/components/ui/FileIcon.vue'
 import MarkdownView from '@/components/agent/MarkdownView.vue'
+import { taskFileUrl } from '@/api/client'
 import { useTasks } from '@/stores/tasks'
 import { useBackend } from '@/stores/backend'
 import type { Task, TaskStatus } from '@/types'
@@ -113,7 +114,7 @@ function pick(t: Task) {
             <div class="section-label">Result</div>
             <MarkdownView class="summary-md" :source="selected.result.summary" />
             <div v-for="a in selected.result.artifacts" :key="a.name" class="artifact">
-              <FileIcon :type="a.type" /><span class="grow">{{ a.name }}</span><span class="faint">{{ a.size }}</span><a v-if="backend.online && selected.events.some((e) => e.output !== undefined)" class="icon-btn icon-btn-sm" :href="`/api/tasks/${selected.id}/files/${encodeURI(a.name)}`" :download="a.name.split('/').pop()" aria-label="Download"><Download /></a><button v-else class="icon-btn icon-btn-sm" aria-label="Download" disabled title="Only files from tasks run by the backend can be downloaded"><Download /></button>
+              <FileIcon :type="a.type" /><span class="grow">{{ a.name }}</span><span class="faint">{{ a.size }}</span><a v-if="backend.online && selected.events.some((e) => e.output !== undefined)" class="icon-btn icon-btn-sm" :href="taskFileUrl(selected.id, a.name)" :download="a.name.split('/').pop()" aria-label="Download"><Download /></a><button v-else class="icon-btn icon-btn-sm" aria-label="Download" disabled title="Only files from tasks run by the backend can be downloaded"><Download /></button>
             </div>
           </div>
 

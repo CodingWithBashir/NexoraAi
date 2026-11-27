@@ -1,8 +1,13 @@
 /**
  * Thin client for the Nexora FastAPI backend.
- * All calls use relative `/api/*` URLs — in dev, Vite proxies them to the backend
+ * By default all calls use relative `/api/*` URLs — in dev, Vite proxies them to the backend
  * (see vite.config.ts), so the browser never talks to localhost directly.
+ * For a split deployment (e.g. frontend on Vercel, backend on a container host) set
+ * `VITE_API_BASE=https://api.example.com` at build time; the backend must then allow the
+ * frontend origin via `NEXORA_CORS_ORIGINS`.
  */
+const BASE = ((import.meta.env.VITE_API_BASE as string | undefined) ?? '').replace(/\/+$/, '') + '/api'
+
 
 export class ApiError extends Error {
   constructor(
@@ -27,8 +32,8 @@ function authHeaders(extra?: Record<string, string>): Record<string, string> {
 }
 /** URL for links/EventSource that can't send headers: the token goes in the query string. */
 export function apiUrl(path: string): string {
-  if (!accessToken) return `/api${path}`
-  return `/api${path}${path.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(accessToken)}`
+  if (!accessToken) return `${BASE}${path}`
+  return `${BASE}${path}${path.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(accessToken)}`
 }
 /** URL of a file inside a task's sandbox (artifacts, screenshots). */
 export function taskFileUrl(taskId: string, path: string): string {
@@ -44,7 +49,7 @@ async function request<T>(method: string, path: string, body?: unknown, timeoutM
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
     const isForm = body instanceof FormData
-    const res = await fetch(`/api${path}`, {
+    const res = await fetch(`${BASE}${path}`, {
       method,
       headers: authHeaders(body === undefined || isForm ? undefined : { 'Content-Type': 'application/json' }),
       body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
@@ -92,7 +97,7 @@ export type SseHandler = (event: string, data: any) => void
 
 /** POST that returns `text/event-stream` (chat replies). EventSource can't POST, so parse the stream by hand. */
 export async function postStream(path: string, body: unknown, onEvent: SseHandler, signal?: AbortSignal): Promise<void> {
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(`${BASE}${path}`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
     body: JSON.stringify(body),

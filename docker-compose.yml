@@ -1,0 +1,30 @@
+# Full stack on one machine:  docker compose up --build   →  http://localhost:8080
+# Put secrets in a .env file next to this one (see deploy/.env.example).
+services:
+  api:
+    build: ./backend
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NEXORA_CORS_ORIGINS: ${NEXORA_CORS_ORIGINS:-http://localhost:8080}
+    volumes:
+      - nexora-data:/data
+      # Code runs as a subprocess inside this (unprivileged, non-root) container — the container is the
+      # isolation boundary. For one throwaway container per run (NEXORA_SANDBOX=docker), run the API
+      # directly on a Docker host instead; see docs/DEPLOY.md.
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    environment:
+      NEXORA_API_UPSTREAM: http://api:8000
+    ports:
+      - "8080:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  nexora-data:
