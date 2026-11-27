@@ -1,11 +1,22 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Search, Download } from 'lucide-vue-next'
+import { Search, Download, RefreshCw } from 'lucide-vue-next'
 import { activityLogs } from '@/data/mock'
+import { useRemote } from '@/composables/remote'
 
+type Log = (typeof activityLogs)[number]
 const level = ref('all')
 const q = ref('')
-const logs = computed(() => activityLogs.filter((l) => (level.value === 'all' || l.level === level.value) && (l.message + l.source + l.actor).toLowerCase().includes(q.value.toLowerCase())))
+const { data: all, live, loading, reload } = useRemote<Log[]>('/logs?limit=500', activityLogs)
+const logs = computed(() => all.value.filter((l) => (level.value === 'all' || l.level === level.value) && (l.message + l.source + l.actor).toLowerCase().includes(q.value.toLowerCase())))
+function exportLogs() {
+  const text = logs.value.map((l) => [l.time, l.level.toUpperCase(), l.source, l.actor, l.message].join('\t')).join('\n')
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([text + '\n'], { type: 'text/plain' }))
+  a.download = `nexora-activity-${new Date().toISOString().slice(0, 10)}.log`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
 </script>
 
 <template>
@@ -15,7 +26,9 @@ const logs = computed(() => activityLogs.filter((l) => (level.value === 'all' ||
       <div class="input-wrap" style="width: 220px"><Search /><input v-model="q" class="input" placeholder="Filter logs" /></div>
       <button v-for="l in ['all', 'info', 'warn', 'error', 'debug']" :key="l" class="chip" :class="{ active: level === l }" @click="level = l">{{ l === 'all' ? 'All levels' : l }}</button>
       <span class="spacer" />
-      <button class="btn btn-ghost btn-sm"><Download />Export</button>
+      <span v-if="!live" class="pill">Demo</span>
+      <button v-else class="icon-btn icon-btn-sm" title="Refresh" aria-label="Refresh" @click="reload"><RefreshCw :class="{ spin: loading }" /></button>
+      <button class="btn btn-ghost btn-sm" :disabled="!logs.length" @click="exportLogs"><Download />Export</button>
     </div>
     <div class="logs">
       <div v-for="l in logs" :key="l.id" class="log" :class="l.level">
@@ -31,6 +44,14 @@ const logs = computed(() => activityLogs.filter((l) => (level.value === 'all' ||
 </template>
 
 <style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .tools {
   display: flex;
   gap: 6px;

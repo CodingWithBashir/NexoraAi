@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from ..auth import current_user, require_user
 from ..documents import DocumentError, extract_text
 from ..events import sse
-from ..files import resolve
+from ..files import allowed_attachments, resolve
 from ..knowledge import get_index
 from ..llm.provider import get_provider
 from ..schemas import Attachment, ChatMessage, ChatSend, Conversation, ConversationCreate, Feedback
@@ -46,12 +46,12 @@ def _attachment_text(atts: list[Attachment], budget: int = 40_000) -> str:
     return "".join(parts)
 
 
-def _knowledge_context(query: str) -> str:
-    from ..knowledge import tokenize  # noqa: PLC0415
+def _knowledge_context(query: str, user: str | None = None) -> str:
+    from ..knowledge import allowed_sources, tokenize  # noqa: PLC0415
 
     q = set(tokenize(query))
     # BM25 scores aren't comparable across corpus sizes, so require that the passage covers enough of the query instead.
-    hits = [h for h in get_index().search(query, k=4) if q and len(q & set(tokenize(h.text))) / len(q) >= 0.34]
+    hits = [h for h in get_index().search(query, k=4, allowed=allowed_sources(user)) if q and len(q & set(tokenize(h.text))) / len(q) >= 0.34]
     if not hits:
         return ""
     body = "\n\n".join(f"[K{i + 1}] {h.source}: {h.text[:1200]}" for i, h in enumerate(hits))
@@ -103,6 +103,7 @@ async def send_message(cid: str, body: ChatSend, request: Request) -> StreamingR
     ``delta`` ({"text"}), ``done`` (final assistant message) or ``error`` ({"message"}).
     """
     c = _get(cid, request)
+    body.attachments = allowed_attachments(body.attachments, current_user(request))
     user = ChatMessage(id=store.next_id("m"), role="user", content=body.content, created_at=_hm(), attachments=body.attachments or None)
     c.messages.append(user)
     if c.title in ("New chat", "") and len(c.messages) == 1:
@@ -116,7 +117,7 @@ async def send_message(cid: str, body: ChatSend, request: Request) -> StreamingR
     if memory:
         system += "\n\nKnown user preferences:\n- " + "\n- ".join(memory[:30])
     history: list[dict] = [{"role": "system", "content": system}]
-    kb = await asyncio.to_thread(_knowledge_context, body.content)
+    kb = await asyncio.to_thread(_knowledge_context, body.content, current_user(request))
     if kb:
         history.append({"role": "system", "content": kb})
     history += [{"role": m.role, "content": m.content} for m in c.messages[-30:-1]]

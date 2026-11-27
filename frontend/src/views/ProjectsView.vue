@@ -1,16 +1,53 @@
 <script setup lang="ts">
-import { Plus, FolderGit2, GitBranch, FileCode, Github } from 'lucide-vue-next'
+import { reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { Plus, FolderGit2, GitBranch, FileCode } from 'lucide-vue-next'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import NxStatus from '@/components/ui/NxStatus.vue'
-import { projects } from '@/data/mock'
+import NxDialog from '@/components/ui/NxDialog.vue'
+import { projects as demoProjects } from '@/data/mock'
+import { useRemote } from '@/composables/remote'
+import { useUi } from '@/stores/ui'
+import { api } from '@/api/client'
+
+type Project = (typeof demoProjects)[number]
+const router = useRouter()
+const ui = useUi()
+const { data: projects, live } = useRemote<Project[]>('/projects', demoProjects)
+
+const open = ref(false)
+const busy = ref(false)
+const form = reactive({ name: '', description: '', lang: 'Python' })
+const templates = [
+  { lang: 'Python', label: 'Python script', hint: 'main.py + README' },
+  { lang: 'TypeScript', label: 'TypeScript module', hint: 'src/index.ts + package.json' },
+]
+function newProject(lang = 'Python') {
+  if (!live.value) return ui.toast('Creating projects needs the backend', 'info')
+  Object.assign(form, { name: '', description: '', lang })
+  open.value = true
+}
+async function create() {
+  busy.value = true
+  try {
+    const p = await api.post<Project>('/projects', form)
+    projects.value.unshift(p)
+    open.value = false
+    router.push(`/projects/${p.id}`)
+  } catch (e) {
+    ui.toast(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    busy.value = false
+  }
+}
 </script>
 
 <template>
   <div class="page">
     <PageHeader title="Projects" subtitle="Code workspaces with a persistent sandbox, terminal and AI pair-programmer." :icon="FolderGit2">
       <template #actions>
-        <button class="btn btn-secondary"><Github />Import from GitHub</button>
-        <button class="btn btn-primary"><Plus />New project</button>
+        <span v-if="!live" class="pill">Demo</span>
+        <button class="btn btn-primary" @click="newProject()"><Plus />New project</button>
       </template>
     </PageHeader>
     <div class="page-body">
@@ -32,14 +69,27 @@ import { projects } from '@/data/mock'
               <span class="row"><GitBranch />main</span>
             </div>
           </RouterLink>
-          <button class="pcard new">
+          <button v-for="t in templates" :key="t.lang" class="pcard new" @click="newProject(t.lang)">
             <Plus />
-            <span>Start from a template</span>
-            <span class="faint" style="font-size: 12px">FastAPI · Vue 3 · Data notebook · CLI tool</span>
+            <span>New {{ t.label }}</span>
+            <span class="faint" style="font-size: 12px">{{ t.hint }}</span>
           </button>
         </div>
       </div>
     </div>
+    <NxDialog :open="open" title="New project" @close="open = false">
+      <form id="np" @submit.prevent="create">
+        <label>Name<input v-model="form.name" class="input mono" placeholder="my-project" required pattern="[A-Za-z0-9 _-]+" maxlength="48" /></label>
+        <label style="margin-top: 12px">Description<input v-model="form.description" class="input" placeholder="What is it for?" maxlength="200" /></label>
+        <label style="margin-top: 12px">Starter
+          <select v-model="form.lang" class="select"><option v-for="t in templates" :key="t.lang" :value="t.lang">{{ t.label }}</option></select>
+        </label>
+      </form>
+      <template #footer>
+        <button class="btn btn-ghost" @click="open = false">Cancel</button>
+        <button class="btn btn-primary" type="submit" form="np" :disabled="busy || !form.name.trim()">Create</button>
+      </template>
+    </NxDialog>
   </div>
 </template>
 

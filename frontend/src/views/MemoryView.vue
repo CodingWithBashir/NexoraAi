@@ -1,26 +1,112 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { Brain, Plus, Search, Ellipsis, X, Database, FileText, Layers, Clock, Globe, Folder, GitBranch, RefreshCw, Upload, Trash2, Sparkles } from 'lucide-vue-next'
+import { Brain, Plus, Search, X, Database, FileText, Layers, Clock, Globe, Folder, GitBranch, RefreshCw, Upload, Trash2, Sparkles, StickyNote, LoaderCircle, Quote } from 'lucide-vue-next'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import NxTabs from '@/components/ui/NxTabs.vue'
 import NxToggle from '@/components/ui/NxToggle.vue'
 import NxProgress from '@/components/ui/NxProgress.vue'
+import NxDialog from '@/components/ui/NxDialog.vue'
 import { knowledgeSources, memoryFacts } from '@/data/mock'
 import type { MemoryFact } from '@/types'
 import { useUi } from '@/stores/ui'
-import { api } from '@/api/client'
+import { api, upload } from '@/api/client'
 import { useBackend } from '@/stores/backend'
+import { useRemote } from '@/composables/remote'
 
 const route = useRoute()
 const ui = useUi()
 const tab = computed(() => route.params.tab as string)
 const enabled = ref(true)
-const facts = ref<MemoryFact[]>(structuredClone(memoryFacts))
 const backend = useBackend()
-onMounted(async () => {
-  if (backend.online) facts.value = await api.get<MemoryFact[]>('/memory')
+const { data: facts } = useRemote<MemoryFact[]>('/memory', memoryFacts)
+
+/* ---------------- knowledge base ---------------- */
+type Source = (typeof knowledgeSources)[number] & { size?: string; fileId?: string }
+interface KHit { sourceId: string; source: string; chunk: number; text: string; score: number }
+const { data: sources, live: kbLive } = useRemote<Source[]>('/knowledge', knowledgeSources)
+const totalDocs = computed(() => sources.value.reduce((n, s) => n + s.docs, 0))
+const totalChunks = computed(() => sources.value.reduce((n, s) => n + s.chunks, 0))
+const compact = (n: number) => (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n))
+const catShare = computed(() => {
+  const cs = ['Preference', 'Project', 'Profile', 'Contact', 'Workflow']
+  const n = facts.value.length || 1
+  return cs.map((c) => ({ l: c + 's', v: Math.round((facts.value.filter((f) => f.category === c).length / n) * 100) }))
 })
+
+const addOpen = ref(false)
+const addMode = ref<'file' | 'note'>('file')
+const noteName = ref('')
+const noteText = ref('')
+const adding = ref(false)
+const fileInput = ref<HTMLInputElement>()
+const dragOver = ref(false)
+async function indexFiles(list: FileList | File[] | null | undefined) {
+  const files = Array.from(list ?? [])
+  if (!files.length) return
+  if (!kbLive.value) return ui.toast('Connect the backend to index your own documents', 'info')
+  adding.value = true
+  for (const f of files) {
+    try {
+      const up = await upload(f)
+      const src = await api.post<Source>('/knowledge', { fileId: up.id }, 120_000)
+      sources.value.unshift(src)
+      ui.toast(`Indexed ${f.name} · ${src.chunks} chunks`, 'success')
+    } catch (e) {
+      ui.toast(`${f.name}: ${e instanceof Error ? e.message : String(e)}`, 'error')
+    }
+  }
+  adding.value = false
+  addOpen.value = false
+}
+async function addNote() {
+  if (!noteText.value.trim()) return
+  adding.value = true
+  try {
+    const src = await api.post<Source>('/knowledge', { name: noteName.value.trim() || 'Note', text: noteText.value })
+    sources.value.unshift(src)
+    noteName.value = noteText.value = ''
+    addOpen.value = false
+    ui.toast('Note indexed', 'success')
+  } catch (e) {
+    ui.toast(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    adding.value = false
+  }
+}
+function openAdd() {
+  if (!kbLive.value) return ui.toast('Connect the backend to index your own documents', 'info')
+  addOpen.value = true
+}
+async function removeSource(s: Source) {
+  if (!kbLive.value || !confirm(`Remove “${s.name}” from the knowledge base?`)) return
+  try {
+    await api.del(`/knowledge/${s.id}`)
+    sources.value = sources.value.filter((x) => x.id !== s.id)
+  } catch (e) {
+    ui.toast(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+const kq = ref('')
+const hits = ref<KHit[] | null>(null)
+const searching = ref(false)
+async function searchKb() {
+  if (!kq.value.trim()) return (hits.value = null)
+  if (!kbLive.value) return ui.toast('Search needs the backend', 'info')
+  searching.value = true
+  try {
+    hits.value = await api.get<KHit[]>(`/knowledge/search?q=${encodeURIComponent(kq.value)}&k=6`)
+  } finally {
+    searching.value = false
+  }
+}
+const hitTerms = computed(() => kq.value.toLowerCase().split(/\W+/).filter((w) => w.length > 2))
+function mark(text: string) {
+  const esc = text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)
+  if (!hitTerms.value.length) return esc
+  const re = new RegExp(`\\b(${hitTerms.value.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi')
+  return esc.replace(re, '<mark>$1</mark>')
+}
 const body = (f: MemoryFact) => ({ text: f.text, category: f.category, scope: f.scope, enabled: f.enabled })
 function toggleFact(f: MemoryFact, v: boolean) {
   f.enabled = v
@@ -73,10 +159,11 @@ const srcIcon: Record<string, unknown> = { Folder, Website: Globe, PDF: FileText
       <template #actions>
         <label class="row muted master"><NxToggle v-model="enabled" label="Memory enabled" />Memory {{ enabled ? 'on' : 'off' }}</label>
         <button v-if="tab === 'facts'" class="btn btn-primary" @click="addFact"><Plus />Add memory</button>
-        <button v-if="tab === 'knowledge'" class="btn btn-primary"><Upload />Add source</button>
+        <span v-if="tab === 'knowledge' && !kbLive" class="pill">Demo</span>
+        <button v-if="tab === 'knowledge'" class="btn btn-primary" @click="openAdd"><Upload />Add source</button>
       </template>
       <template #tabs>
-        <NxTabs :tabs="[{ id: 'overview', label: 'Overview', to: '/memory/overview' }, { id: 'facts', label: 'Facts', count: facts.length, to: '/memory/facts' }, { id: 'knowledge', label: 'Knowledge base', count: knowledgeSources.length, to: '/memory/knowledge' }]" />
+        <NxTabs :tabs="[{ id: 'overview', label: 'Overview', to: '/memory/overview' }, { id: 'facts', label: 'Facts', count: facts.length, to: '/memory/facts' }, { id: 'knowledge', label: 'Knowledge base', count: sources.length, to: '/memory/knowledge' }]" />
       </template>
     </PageHeader>
 
@@ -86,9 +173,9 @@ const srcIcon: Record<string, unknown> = { Folder, Website: Globe, PDF: FileText
         <div v-if="tab === 'overview'" class="page-pad ov">
           <div class="stats">
             <div class="card stat"><Brain class="si" /><div><div class="sv">{{ facts.length }}</div><div class="faint">Facts</div></div></div>
-            <div class="card stat"><FileText class="si" /><div><div class="sv">136</div><div class="faint">Documents</div></div></div>
-            <div class="card stat"><Layers class="si" /><div><div class="sv">13.5k</div><div class="faint">Embeddings</div></div></div>
-            <div class="card stat"><Clock class="si" /><div><div class="sv">2m</div><div class="faint">Last updated</div></div></div>
+            <div class="card stat"><FileText class="si" /><div><div class="sv">{{ totalDocs }}</div><div class="faint">Documents</div></div></div>
+            <div class="card stat"><Layers class="si" /><div><div class="sv">{{ compact(totalChunks) }}</div><div class="faint">Indexed chunks</div></div></div>
+            <div class="card stat"><Clock class="si" /><div><div class="sv">{{ sources[0]?.updated ?? '—' }}</div><div class="faint">Last indexed</div></div></div>
           </div>
           <div class="ov-grid">
             <section class="card">
@@ -103,8 +190,8 @@ const srcIcon: Record<string, unknown> = { Folder, Website: Globe, PDF: FileText
             <section class="card">
               <header class="card-header"><span class="card-title">Memory usage</span></header>
               <div class="card-body usage">
-                <div v-for="c in [{ l: 'Preferences', v: 34 }, { l: 'Projects', v: 28 }, { l: 'Profile', v: 14 }, { l: 'Contacts', v: 12 }, { l: 'Workflows', v: 12 }]" :key="c.l" class="u-row">
-                  <span class="u-l">{{ c.l }}</span><NxProgress :value="c.v * 2.5" tone="gradient" /><span class="faint tabular">{{ c.v }}%</span>
+                <div v-for="c in catShare" :key="c.l" class="u-row">
+                  <span class="u-l">{{ c.l }}</span><NxProgress :value="c.v" tone="gradient" /><span class="faint tabular">{{ c.v }}%</span>
                 </div>
                 <p class="faint note"><Sparkles />Nexora asks before remembering sensitive details.</p>
               </div>
@@ -127,30 +214,65 @@ const srcIcon: Record<string, unknown> = { Folder, Website: Globe, PDF: FileText
               </div>
               <div class="conf hide-sm" :title="`Confidence ${Math.round(f.confidence * 100)}%`"><NxProgress :value="f.confidence * 100" :tone="f.confidence > 0.85 ? 'success' : 'warning'" :height="3" /></div>
               <NxToggle :model-value="f.enabled" size="sm" label="Enabled" @click.stop @update:model-value="(v: boolean) => toggleFact(f, v)" />
-              <button class="icon-btn icon-btn-sm" aria-label="More" @click.stop><Ellipsis /></button>
+              <button class="icon-btn icon-btn-sm" title="Forget" aria-label="Forget" @click.stop="remove(f.id)"><Trash2 /></button>
             </div>
+            <div v-if="!filtered.length" class="faint" style="padding: 24px 32px">No memories{{ q || cat !== 'All' ? ' match' : ' yet' }}.</div>
           </div>
         </div>
 
         <!-- Knowledge -->
         <div v-else class="page-pad">
+          <form class="kb-search" @submit.prevent="searchKb">
+            <div class="input-wrap grow"><Search /><input v-model="kq" class="input" placeholder="Search your knowledge base — the agent and chat cite the same passages" @input="!kq && (hits = null)" /></div>
+            <button class="btn btn-secondary" :disabled="searching"><LoaderCircle v-if="searching" class="spin" />Search</button>
+          </form>
+          <div v-if="hits" class="hits">
+            <p v-if="!hits.length" class="faint">No passages match “{{ kq }}”.</p>
+            <div v-for="(h, i) in hits" :key="h.sourceId + h.chunk" class="card hit">
+              <div class="row hit-head"><span class="cite">K{{ i + 1 }}</span><strong class="truncate">{{ h.source }}</strong><span class="faint">· chunk {{ h.chunk + 1 }}</span><span class="spacer" /><span class="faint tabular">score {{ h.score }}</span></div>
+              <p class="hit-text"><Quote class="q" /><span v-html="mark(h.text.length > 420 ? h.text.slice(0, 420) + '…' : h.text)" /></p>
+            </div>
+          </div>
           <table class="table">
             <thead><tr><th>Source</th><th>Type</th><th class="hide-sm">Documents</th><th class="hide-sm">Chunks</th><th>Status</th><th class="hide-sm">Updated</th><th /></tr></thead>
             <tbody>
-              <tr v-for="k in knowledgeSources" :key="k.id">
+              <tr v-if="!sources.length"><td colspan="7" class="faint">Nothing indexed yet. Add PDFs, Word documents, spreadsheets or notes.</td></tr>
+              <tr v-for="k in sources" :key="k.id">
                 <td><span class="row"><component :is="srcIcon[k.type] ?? Database" class="k-ico" /><strong style="font-weight: 500">{{ k.name }}</strong></span></td>
                 <td class="muted">{{ k.type }}</td>
                 <td class="muted tabular hide-sm">{{ k.docs }}</td>
                 <td class="muted tabular hide-sm">{{ k.chunks.toLocaleString() }}</td>
                 <td><span class="pill" :class="k.status === 'Indexed' ? 'pill-success' : 'pill-accent'"><RefreshCw v-if="k.status !== 'Indexed'" class="spin" />{{ k.status }}</span></td>
                 <td class="muted hide-sm">{{ k.updated }}</td>
-                <td><button class="icon-btn icon-btn-sm" aria-label="Re-index"><RefreshCw /></button></td>
+                <td><button v-if="kbLive" class="icon-btn icon-btn-sm" title="Remove" aria-label="Remove source" @click="removeSource(k)"><Trash2 /></button></td>
               </tr>
             </tbody>
           </table>
-          <div class="kb-drop"><Upload /><div><strong>Drop files, folders or paste a URL</strong><div class="faint">PDF, DOCX, Markdown, websites and Git repositories are chunked and embedded locally.</div></div></div>
+          <div class="kb-drop" :class="{ over: dragOver }" role="button" tabindex="0" @click="kbLive ? fileInput?.click() : openAdd()" @keydown.enter="fileInput?.click()" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="dragOver = false; indexFiles($event.dataTransfer?.files)">
+            <LoaderCircle v-if="adding" class="spin" /><Upload v-else />
+            <div><strong>{{ adding ? 'Indexing…' : 'Drop files here or click to choose' }}</strong><div class="faint">PDF, DOCX, XLSX, CSV, Markdown and text are split into passages and indexed for keyword (BM25) search on your server.</div></div>
+          </div>
+          <input ref="fileInput" type="file" multiple hidden accept=".pdf,.docx,.xlsx,.csv,.md,.txt,.json,.html" @change="indexFiles(($event.target as HTMLInputElement).files); ($event.target as HTMLInputElement).value = ''" />
         </div>
       </div>
+
+      <NxDialog :open="addOpen" title="Add to knowledge base" @close="addOpen = false">
+        <div class="row" style="gap: 6px">
+          <button class="chip" :class="{ active: addMode === 'file' }" @click="addMode = 'file'"><Upload />Files</button>
+          <button class="chip" :class="{ active: addMode === 'note' }" @click="addMode = 'note'"><StickyNote />Paste text</button>
+        </div>
+        <template v-if="addMode === 'file'">
+          <button class="kb-drop" style="margin: 0" :disabled="adding" @click="fileInput?.click()"><LoaderCircle v-if="adding" class="spin" /><Upload v-else /><div><strong>{{ adding ? 'Indexing…' : 'Choose files' }}</strong><div class="faint">Up to 25 MB each.</div></div></button>
+        </template>
+        <template v-else>
+          <label>Name<input v-model="noteName" class="input" placeholder="e.g. Brand voice guide" /></label>
+          <label>Text<textarea v-model="noteText" class="textarea" rows="8" placeholder="Paste anything you want Nexora to be able to cite" /></label>
+        </template>
+        <template #footer>
+          <button class="btn btn-ghost" @click="addOpen = false">Cancel</button>
+          <button v-if="addMode === 'note'" class="btn btn-primary" :disabled="adding || !noteText.trim()" @click="addNote">Index note</button>
+        </template>
+      </NxDialog>
 
       <!-- Edit panel -->
       <aside v-if="editing && draft && tab === 'facts'" class="edit">
@@ -174,6 +296,58 @@ const srcIcon: Record<string, unknown> = { Folder, Website: Globe, PDF: FileText
 </template>
 
 <style scoped>
+.kb-search {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.hits {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.hit {
+  padding: 10px 14px;
+}
+.hit-head {
+  gap: 6px;
+  font-size: var(--text-sm);
+}
+.cite {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--r-xs);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.hit-text {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.hit-text .q {
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+  vertical-align: -1px;
+  color: var(--text-faint);
+}
+.hit-text :deep(mark) {
+  background: color-mix(in srgb, var(--warning) 30%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+.kb-drop.over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
 .master {
   font-size: var(--text-xs);
   margin-right: 6px;

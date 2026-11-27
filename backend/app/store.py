@@ -33,6 +33,11 @@ def now_hms() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
+def _owner(item: Any) -> str | None:
+    """Owner of a record: pydantic models carry ``.owner``; automations are plain dicts."""
+    return item.get("owner") if isinstance(item, dict) else getattr(item, "owner", None)
+
+
 class Store:
     def __init__(self, state_file: str | None = None, backend: StateBackend | None = None) -> None:
         self._lock = threading.RLock()
@@ -115,10 +120,10 @@ class Store:
     @staticmethod
     def visible(items: list, user: str | None) -> list:
         """Single-user mode (``user is None``) sees everything; signed-in users see only their own records."""
-        return items if user is None else [i for i in items if getattr(i, "owner", None) == user]
+        return items if user is None else [i for i in items if _owner(i) == user]
 
     def owned(self, item: Any, user: str | None) -> bool:
-        return user is None or getattr(item, "owner", None) == user
+        return user is None or _owner(item) == user
 
     def log(self, level: str, source: str, message: str, actor: str = "system") -> ActivityLog:
         entry = ActivityLog(id=self.next_id("l"), time=datetime.now().strftime("%H:%M:%S.%f")[:-3], level=level, source=source, message=message, actor=actor)  # type: ignore[arg-type]

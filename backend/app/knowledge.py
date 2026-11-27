@@ -99,13 +99,16 @@ class KnowledgeIndex:
                 self._rebuild()
                 self._save()
 
-    def search(self, query: str, k: int = 5, k1: float = 1.5, b: float = 0.75) -> list[Hit]:
+    def search(self, query: str, k: int = 5, k1: float = 1.5, b: float = 0.75, allowed: set[str] | None = None) -> list[Hit]:
+        """BM25 over all chunks. ``allowed`` limits results to those source ids (per-user knowledge)."""
         q = tokenize(query)
         if not q or not self._postings:
             return []
         n = len(self._postings)
         scored: list[tuple[float, str, int]] = []
         for sid, i, tf, dl in self._postings:
+            if allowed is not None and sid not in allowed:
+                continue
             s = 0.0
             for term in q:
                 f = tf.get(term)
@@ -117,6 +120,15 @@ class KnowledgeIndex:
                 scored.append((s, sid, i))
         scored.sort(reverse=True)
         return [Hit(sid, self.docs[sid]["name"], i, self.docs[sid]["chunks"][i], round(s, 3)) for s, sid, i in scored[:k]]
+
+
+def allowed_sources(user: str | None) -> set[str] | None:
+    """Source ids a user may search (``None`` = everything, single-user mode)."""
+    if user is None:
+        return None
+    from .store import store  # noqa: PLC0415 — avoid an import cycle
+
+    return {s["id"] for s in store.knowledge_sources if s.get("owner") == user}
 
 
 _index: KnowledgeIndex | None = None

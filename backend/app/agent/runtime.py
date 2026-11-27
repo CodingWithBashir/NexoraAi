@@ -90,10 +90,10 @@ class AgentRuntime:
             raise KeyError(task_id)
         if self.is_running(task_id):
             self.runs[task_id].inbox.append(text)
-            t.thread.append(TaskMessage(id=store.next_id("tm"), role="user", content=text, time=now_hms(), kind="instruction"))
+            t.thread.append(TaskMessage(id=store.next_id("tm"), role="user", content=text, time=now_hms(), kind="instruction", at=len(t.events)))
             self._publish(t)
             return "queued"
-        t.thread.append(TaskMessage(id=store.next_id("tm"), role="user", content=text, time=now_hms(), kind="followup"))
+        t.thread.append(TaskMessage(id=store.next_id("tm"), role="user", content=text, time=now_hms(), kind="followup", at=len(t.events)))
         self.start(t, followup=text)
         return "followup"
 
@@ -500,7 +500,7 @@ class AgentRuntime:
                     ),
                 )
         t.result = TaskResult(summary=summary.strip() or "Done.", artifacts=arts)
-        t.thread.append(TaskMessage(id=store.next_id("tm"), role="assistant", content=t.result.summary, time=now_hms(), kind="summary"))
+        t.thread.append(TaskMessage(id=store.next_id("tm"), role="assistant", content=t.result.summary, time=now_hms(), kind="summary", at=len(t.events)))
         t.status = "completed"
         t.live = False
         store.log("info", "agent", f"{t.id} completed with {len(arts)} artifact(s)", t.id)

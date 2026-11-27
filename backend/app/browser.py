@@ -286,6 +286,26 @@ class BrowserManager:
                 pass
             return await self._snap(s)
 
+    async def forward(self, sid: str) -> Snapshot:
+        s = await self._session(sid)
+        async with s.lock:
+            try:
+                await s.page.go_forward(timeout=8000)
+            except Exception:  # noqa: BLE001, S110 — nothing to go forward to
+                pass
+            return await self._snap(s)
+
+    _KEYS = frozenset({"Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"})
+
+    async def press(self, sid: str, key: str) -> Snapshot:
+        if key not in self._KEYS:
+            raise BrowserError(f"Unsupported key: {key}")
+        s = await self._session(sid)
+        async with s.lock:
+            await s.page.keyboard.press(key)
+            await asyncio.sleep(0.5 if key == "Enter" else 0.15)
+            return await self._snap(s)
+
     async def snapshot(self, sid: str) -> Snapshot:
         s = await self._session(sid)
         async with s.lock:

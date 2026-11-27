@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { SquarePen, Search, PanelLeft, Pin, Ellipsis, Share2, FileText, CalendarDays, Bug, Scale, Trash2 } from 'lucide-vue-next'
-import PromptComposer from '@/components/agent/PromptComposer.vue'
+import PromptComposer, { type ComposerPayload } from '@/components/agent/PromptComposer.vue'
 import ChatMessage from '@/components/agent/ChatMessage.vue'
 import NxLogo from '@/components/ui/NxLogo.vue'
 import { useChat } from '@/stores/chat'
@@ -19,6 +19,13 @@ const router = useRouter()
 const listOpen = ref(window.innerWidth >= 1180)
 const q = ref('')
 const prompt = ref('')
+/* "Ask Nexora about this file" (Files) → /chat?ask=<name>&file=<id> */
+const askAttachments = ref<import('@/types').Attachment[]>([])
+if (typeof route.query.ask === 'string') {
+  const name = route.query.ask
+  prompt.value = `Summarize ${name} and list the key points.`
+  if (typeof route.query.file === 'string') askAttachments.value = [{ id: route.query.file, name, type: name.split('.').pop() ?? 'txt', size: '' }]
+}
 const scroller = ref<HTMLElement>()
 
 const convId = computed(() => route.params.id as string | undefined)
@@ -53,10 +60,10 @@ watch(
   { immediate: true },
 )
 
-async function submit(p: { text: string; model: string; agent: boolean; attachments: { name: string; type: string; size: string }[] }) {
+async function submit(p: ComposerPayload) {
   try {
-    if (p.agent && !conv.value) {
-      const t = await tasks.create(p.text, p.model)
+    if ((p.agent || p.mode === 'research') && !conv.value) {
+      const t = await tasks.create(p.text, p.model, p.attachments, p.mode)
       router.push(`/tasks/${t.id}`)
       return
     }
@@ -130,7 +137,7 @@ function del(id: string) {
 
       <div class="chat-compose">
         <div class="cc-inner">
-          <PromptComposer v-model:text="prompt" :streaming="chat.streaming" :show-agent="!conv" :placeholder="conv ? 'Reply to Nexora…' : 'Message Nexora or describe a task…'" @submit="submit" @stop="chat.stop()" />
+          <PromptComposer v-model:text="prompt" :initial-attachments="askAttachments" :streaming="chat.streaming" :show-agent="!conv" :placeholder="conv ? 'Reply to Nexora…' : 'Message Nexora or describe a task…'" @submit="submit" @stop="chat.stop()" />
           <p class="faint disclaimer">Nexora can make mistakes. Irreversible actions always ask for approval.</p>
         </div>
       </div>

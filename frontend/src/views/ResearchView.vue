@@ -1,36 +1,132 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Telescope, Plus, Share2, Download, Copy, RotateCcw, CornerDownRight, Search, Globe, FileText, BookOpen, X, ExternalLink, CircleCheck, PanelRight, Clock } from 'lucide-vue-next'
-import PromptComposer from '@/components/agent/PromptComposer.vue'
+import { Telescope, Plus, Share2, Download, Copy, RotateCcw, CornerDownRight, Search, Globe, FileText, BookOpen, X, ExternalLink, CircleCheck, PanelRight, Clock, LoaderCircle, CircleX, ListTodo } from 'lucide-vue-next'
+import PromptComposer, { type ComposerPayload } from '@/components/agent/PromptComposer.vue'
 import MarkdownView from '@/components/agent/MarkdownView.vue'
 import NxTabs from '@/components/ui/NxTabs.vue'
 import NxProgress from '@/components/ui/NxProgress.vue'
-import { citations, researchHistory, researchReport } from '@/data/mock'
+import { citations as sampleCitations, researchHistory, researchReport } from '@/data/mock'
+import { useTasks } from '@/stores/tasks'
+import { useBackend } from '@/stores/backend'
+import { useUi } from '@/stores/ui'
+import { api, taskFileUrl } from '@/api/client'
+import type { Citation, Task } from '@/types'
 
 const route = useRoute()
 const router = useRouter()
+const tasks = useTasks()
+const backend = useBackend()
+const ui = useUi()
 const id = computed(() => route.params.id as string | undefined)
-const item = computed(() => researchHistory.find((r) => r.id === id.value))
+
+/* Live research runs are agent tasks with kind "research" (they also appear in Tasks). The bundled
+   report stays available as a clearly labelled sample. */
+const runs = computed(() => tasks.items.filter((t) => t.kind === 'research'))
+const run = computed<Task | undefined>(() => runs.value.find((t) => t.id === id.value))
+const sample = computed(() => (run.value ? undefined : researchHistory.find((r) => r.id === id.value)))
+const item = computed(() => (run.value ? { id: run.value.id, title: run.value.title } : sample.value))
+const running = computed(() => !!run.value && ['queued', 'planning', 'running', 'awaiting_approval', 'paused'].includes(run.value.status))
+
 const tab = ref('report')
 const hot = ref<number | null>(null)
 const sourcesOpen = ref(window.innerWidth >= 1280)
 const prompt = ref('')
 const depth = ref('deep')
 
-const steps = [
+/* Report: the agent writes report.md into the task sandbox. */
+const report = ref('')
+const reportFile = computed(() => run.value?.result?.artifacts.find((a) => /(^|\/)report\.md$/i.test(a.name))?.name ?? run.value?.result?.artifacts.find((a) => a.name.endsWith('.md'))?.name)
+watch(
+  () => [run.value?.id, run.value?.status, reportFile.value] as const,
+  async ([rid, status, file]) => {
+    report.value = ''
+    if (!rid || status !== 'completed') return
+    if (!file) return (report.value = run.value?.result?.summary ?? '')
+    try {
+      const r = await fetch(taskFileUrl(rid, file))
+      report.value = r.ok ? await r.text() : (run.value?.result?.summary ?? '')
+    } catch {
+      report.value = run.value?.result?.summary ?? ''
+    }
+  },
+  { immediate: true },
+)
+const reportMd = computed(() => (run.value ? report.value : researchReport))
+const cites = computed<Citation[]>(() => (run.value ? (run.value.sources ?? []) : sampleCitations))
+const citedIds = computed(() => new Set([...reportMd.value.matchAll(/\[(\d{1,2})\]/g)].map((m) => Number(m[1]))))
+const uncited = computed(() => cites.value.filter((c) => !citedIds.value.has(c.id)).length)
+
+const sampleSteps = [
   { label: 'Understood question & planned 4 sub-queries', time: '0:02' },
   { label: 'Searched 4 queries · 38 results', time: '0:09' },
   { label: 'Read 12 sources in depth', time: '1:24' },
   { label: 'Cross-checked 9 claims across sources', time: '1:51' },
   { label: 'Wrote report with 14 citations', time: '2:18' },
 ]
-const followUps = ['Which automakers are closest to mass production?', 'How do solid-state costs compare per kWh?', 'What are the main safety advantages?']
+const steps = computed(() => (run.value ? run.value.events.map((e) => ({ label: `${e.label}${e.detail ? ' · ' + e.detail : ''}`, time: e.time.slice(0, 8), status: e.status })) : sampleSteps.map((s) => ({ ...s, status: 'done' }))))
+const progress = computed(() => {
+  const st = run.value?.steps ?? []
+  return st.length ? Math.round((st.filter((s) => s.status === 'done').length / st.length) * 100) : 5
+})
+const followUps = computed(() => (run.value ? [] : ['Which automakers are closest to mass production?', 'How do solid-state costs compare per kWh?', 'What are the main safety advantages?']))
 
-function start(p: { text: string }) {
-  router.push('/research/r1')
-  prompt.value = ''
-  void p
+const history = computed(() => [
+  ...runs.value.map((r) => ({ id: r.id, title: r.title, when: r.createdAt, sources: r.sources?.length ?? 0, status: r.status, sample: false })),
+  ...researchHistory.map((r) => ({ ...r, status: 'completed', sample: true })),
+])
+
+async function start(p: ComposerPayload) {
+  if (!backend.online) {
+    ui.toast('Showing a sample report — connect the backend to research for real', 'info')
+    router.push('/research/r1')
+    return
+  }
+  try {
+    const t = await api.post<Task>('/research', { query: p.text, depth: depth.value, model: p.model })
+    tasks.upsert(t)
+    router.push(`/research/${t.id}`)
+  } catch (e) {
+    prompt.value = p.text
+    ui.toast(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+async function followUp(p: ComposerPayload) {
+  if (!run.value) return start(p)
+  try {
+    await tasks.message(run.value.id, p.text, p.attachments)
+    tab.value = 'steps'
+  } catch (e) {
+    prompt.value = p.text
+    ui.toast(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+async function share() {
+  if (!run.value) return ui.toast('Sample reports can’t be shared', 'info')
+  try {
+    const url = await tasks.share(run.value.id)
+    await navigator.clipboard.writeText(url).catch(() => {})
+    ui.toast('Replay link copied', 'success')
+  } catch (e) {
+    ui.toast(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+async function copyReport() {
+  await navigator.clipboard.writeText(reportMd.value).catch(() => {})
+  ui.toast('Report copied as Markdown', 'success')
+}
+function exportMd() {
+  const blob = new Blob([reportMd.value], { type: 'text/markdown' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = (item.value?.title ?? 'report').replace(/[^\w-]+/g, '-').slice(0, 60) + '.md'
+  a.click()
+  URL.revokeObjectURL(a.href)
+}
+async function regenerate() {
+  if (!run.value) return
+  const nid = await tasks.retry(run.value.id)
+  if (nid) router.push(`/research/${nid}`)
 }
 function focusCite(n: number) {
   hot.value = n
@@ -55,9 +151,10 @@ function focusCite(n: number) {
         <PromptComposer v-model:text="prompt" size="lg" :show-agent="false" placeholder="What do you want to research?" @submit="start" />
         <div class="history">
           <div class="section-label" style="padding: 0 4px 8px">Recent research</div>
-          <RouterLink v-for="r in researchHistory" :key="r.id" :to="`/research/${r.id}`" class="h-row">
-            <Telescope class="hi" />
+          <RouterLink v-for="r in history" :key="r.id" :to="`/research/${r.id}`" class="h-row">
+            <LoaderCircle v-if="!['completed', 'failed'].includes(r.status)" class="hi spin" /><CircleX v-else-if="r.status === 'failed'" class="hi" style="color: var(--danger)" /><Telescope v-else class="hi" />
             <span class="grow truncate">{{ r.title }}</span>
+            <span v-if="r.sample" class="pill">Sample</span>
             <span class="faint">{{ r.sources }} sources · {{ r.when }}</span>
           </RouterLink>
         </div>
@@ -71,43 +168,55 @@ function focusCite(n: number) {
       <header class="r-top">
         <RouterLink to="/research" class="btn btn-ghost btn-sm"><Plus />New research</RouterLink>
         <span class="spacer" />
-        <span class="pill pill-success hide-sm"><CircleCheck />Completed in 2m 18s</span>
-        <button class="icon-btn" aria-label="Share"><Share2 /></button>
-        <button class="icon-btn" aria-label="Export"><Download /></button>
+        <span v-if="!run" class="pill hide-sm">Sample report</span>
+        <span v-if="running" class="pill pill-accent hide-sm"><LoaderCircle class="spin" />Researching… {{ cites.length }} sources so far</span>
+        <span v-else-if="run?.status === 'failed'" class="pill pill-danger hide-sm"><CircleX />Failed</span>
+        <span v-else class="pill pill-success hide-sm"><CircleCheck />Completed{{ run ? (run.duration ? ` in ${run.duration}` : '') : ' in 2m 18s' }}</span>
+        <RouterLink v-if="run" :to="`/tasks/${run.id}`" class="icon-btn" title="Open as task (computer view)" aria-label="Open as task"><ListTodo /></RouterLink>
+        <button class="icon-btn" title="Share replay link" aria-label="Share" @click="share"><Share2 /></button>
+        <button class="icon-btn" title="Download Markdown" aria-label="Export" :disabled="!reportMd" @click="exportMd"><Download /></button>
         <button class="icon-btn" :class="{ active: sourcesOpen }" aria-label="Toggle sources" @click="sourcesOpen = !sourcesOpen"><PanelRight /></button>
       </header>
       <div class="r-scroll">
         <div class="r-inner">
           <h1 class="q">{{ item.title }}</h1>
 
-          <div class="src-row">
-            <button v-for="c in citations.slice(0, 4)" :key="c.id" class="src-card" :class="{ hot: hot === c.id }" @mouseenter="hot = c.id" @mouseleave="hot = null" @click="focusCite(c.id)">
+          <div v-if="running" class="r-progress">
+            <NxProgress :value="progress" tone="gradient" />
+            <span class="faint">{{ run?.events[run.events.length - 1]?.label }} {{ run?.events[run.events.length - 1]?.detail }}</span>
+          </div>
+          <div v-if="cites.length" class="src-row">
+            <button v-for="c in cites.slice(0, 4)" :key="c.id" class="src-card" :class="{ hot: hot === c.id }" @mouseenter="hot = c.id" @mouseleave="hot = null" @click="focusCite(c.id)">
               <span class="src-title">{{ c.title }}</span>
               <span class="row src-dom"><span class="fav" :style="{ background: c.color }" /><span class="truncate">{{ c.domain }}</span><span class="faint">· {{ c.id }}</span></span>
             </button>
-            <button class="src-card more" @click="(sourcesOpen = true), (tab = 'sources')">
-              <span class="favs"><span v-for="c in citations.slice(4)" :key="c.id" class="fav" :style="{ background: c.color }" /></span>
-              <span class="faint">+8 more</span>
+            <button v-if="cites.length > 4" class="src-card more" @click="(sourcesOpen = true), (tab = 'sources')">
+              <span class="favs"><span v-for="c in cites.slice(4, 12)" :key="c.id" class="fav" :style="{ background: c.color }" /></span>
+              <span class="faint">+{{ cites.length - 4 }} more</span>
             </button>
           </div>
 
-          <NxTabs v-model="tab" :tabs="[{ id: 'report', label: 'Report' }, { id: 'sources', label: 'Sources', count: 12 }, { id: 'steps', label: 'Steps', count: steps.length }]" />
+          <NxTabs v-model="tab" :tabs="[{ id: 'report', label: 'Report' }, { id: 'sources', label: 'Sources', count: cites.length }, { id: 'steps', label: 'Steps', count: steps.length }]" />
 
           <div v-if="tab === 'report'" class="report">
-            <MarkdownView :source="researchReport" :hot-cite="hot" @cite="(n) => (hot = n)" @cite-click="focusCite" />
-            <div class="r-actions">
-              <button class="icon-btn icon-btn-sm" aria-label="Copy"><Copy /></button>
-              <button class="icon-btn icon-btn-sm" aria-label="Regenerate"><RotateCcw /></button>
-              <button class="btn btn-ghost btn-sm"><FileText />Export as DOCX</button>
+            <div v-if="running" class="r-wait muted"><LoaderCircle class="spin" />The report appears here when the agent finishes. Follow along in Steps.</div>
+            <div v-else-if="run?.status === 'failed'" class="r-wait"><CircleX style="color: var(--danger)" />{{ run.error?.message }}</div>
+            <MarkdownView v-else :source="reportMd" :hot-cite="hot" @cite="(n) => (hot = n)" @cite-click="focusCite" />
+            <div v-if="reportMd" class="r-actions">
+              <button class="icon-btn icon-btn-sm" title="Copy Markdown" aria-label="Copy" @click="copyReport"><Copy /></button>
+              <button v-if="run" class="icon-btn icon-btn-sm" title="Run again" aria-label="Regenerate" @click="regenerate"><RotateCcw /></button>
+              <button class="btn btn-ghost btn-sm" @click="exportMd"><FileText />Download .md</button>
+              <a v-if="run && reportFile" class="btn btn-ghost btn-sm" :href="taskFileUrl(run.id, reportFile)" target="_blank" rel="noopener"><ExternalLink />Open file</a>
             </div>
-            <div class="follow">
+            <div v-if="followUps.length" class="follow">
               <h3>Follow-ups</h3>
               <button v-for="f in followUps" :key="f" class="fu" @click="prompt = f"><CornerDownRight />{{ f }}</button>
             </div>
           </div>
 
           <div v-else-if="tab === 'sources'" class="src-list">
-            <a v-for="c in citations" :key="c.id" class="src-item" :href="c.url" target="_blank" rel="noopener" @mouseenter="hot = c.id" @mouseleave="hot = null">
+            <div v-if="!cites.length" class="faint r-wait">No sources yet.</div>
+            <a v-for="c in cites" :key="c.id" class="src-item" :href="c.url" target="_blank" rel="noopener" @mouseenter="hot = c.id" @mouseleave="hot = null">
               <span class="num">{{ c.id }}</span>
               <div class="grow">
                 <div class="row src-dom"><span class="fav" :style="{ background: c.color }" />{{ c.domain }}</div>
@@ -119,31 +228,61 @@ function focusCite(n: number) {
           </div>
 
           <ol v-else class="steps">
-            <li v-for="(s, i) in steps" :key="i"><CircleCheck class="ok" /><span class="grow">{{ s.label }}</span><span class="faint tabular"><Clock class="ck" />{{ s.time }}</span></li>
+            <li v-for="(s, i) in steps" :key="i"><LoaderCircle v-if="s.status === 'active'" class="ok spin" /><CircleX v-else-if="s.status === 'failed'" class="ok" style="color: var(--danger)" /><CircleCheck v-else class="ok" /><span class="grow">{{ s.label }}</span><span class="faint tabular"><Clock class="ck" />{{ s.time }}</span></li>
           </ol>
         </div>
       </div>
       <div class="r-compose">
-        <PromptComposer v-model:text="prompt" :show-agent="false" placeholder="Ask a follow-up…" mode="research" />
+        <PromptComposer v-model:text="prompt" :show-agent="false" :placeholder="running ? 'Steer the research — e.g. “focus on 2026 sources”' : 'Ask a follow-up…'" mode="research" @submit="followUp" />
       </div>
     </section>
 
     <aside v-if="sourcesOpen" class="sources">
-      <header class="s-head"><span class="card-title">Sources</span><span class="faint">· 12</span><span class="spacer" /><button class="icon-btn icon-btn-sm" aria-label="Close" @click="sourcesOpen = false"><X /></button></header>
+      <header class="s-head"><span class="card-title">Sources</span><span class="faint">· {{ cites.length }}</span><span class="spacer" /><button class="icon-btn icon-btn-sm" aria-label="Close" @click="sourcesOpen = false"><X /></button></header>
       <div class="s-list">
-        <a v-for="c in citations" :id="`src-${c.id}`" :key="c.id" class="s-card" :class="{ hot: hot === c.id }" :href="c.url" target="_blank" rel="noopener" @mouseenter="hot = c.id" @mouseleave="hot = null">
+        <a v-for="c in cites" :id="`src-${c.id}`" :key="c.id" class="s-card" :class="{ hot: hot === c.id }" :href="c.url" target="_blank" rel="noopener" @mouseenter="hot = c.id" @mouseleave="hot = null">
           <div class="row src-dom"><span class="fav" :style="{ background: c.color }" />{{ c.domain }}<span class="spacer" /><span class="cite" :class="{ hot: hot === c.id }">{{ c.id }}</span></div>
           <div class="st truncate">{{ c.title }}</div>
           <div class="muted sn">{{ c.snippet }}</div>
           <div class="row rel"><span class="faint">Relevance</span><NxProgress :value="c.relevance * 100" :height="3" /></div>
         </a>
-        <div class="faint s-more"><Globe />6 more sources were read but not cited</div>
+        <div v-if="uncited && reportMd" class="faint s-more"><Globe />{{ uncited }} source{{ uncited === 1 ? ' was' : 's were' }} read but not cited</div>
       </div>
     </aside>
   </div>
 </template>
 
 <style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.r-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--text-xs);
+}
+.r-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 0;
+  font-size: var(--text-sm);
+}
+.r-wait svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.pill svg {
+  width: 12px;
+  height: 12px;
+}
 .r-start {
   max-width: 720px;
   margin: 0 auto;

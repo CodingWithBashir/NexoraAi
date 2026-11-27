@@ -3,11 +3,13 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Search, House, MessageSquare, ListTodo, Globe, Telescope, FolderOpen, FolderGit2, Brain, Wrench, Workflow,
-  Settings, SquarePen, Sun, CornerDownLeft, FileText, Cpu, Shield,
+  Settings, SquarePen, Sun, CornerDownLeft, FileText, Cpu, Shield, BookOpen,
 } from 'lucide-vue-next'
 import { useUi } from '@/stores/ui'
 import { useTasks } from '@/stores/tasks'
 import { useChat } from '@/stores/chat'
+import { useBackend } from '@/stores/backend'
+import { api } from '@/api/client'
 import { files } from '@/data/mock'
 import NxStatus from '@/components/ui/NxStatus.vue'
 import FileIcon from '@/components/ui/FileIcon.vue'
@@ -19,8 +21,37 @@ const router = useRouter()
 const q = ref('')
 const idx = ref(0)
 const input = ref<HTMLInputElement>()
+const backend = useBackend()
 
-interface Item { id: string; group: string; label: string; hint?: string; icon?: unknown; status?: string; fileType?: string; run: () => void }
+/* Server-side search (files, projects, automations, memory, knowledge, message content) when the backend is up. */
+interface Hit { kind: string; id: string; title: string; sub: string; to: string }
+const remote = ref<Hit[]>([])
+let timer: number | undefined
+let seq = 0
+watch(q, (s) => {
+  window.clearTimeout(timer)
+  if (!backend.online || s.trim().length < 2) return (remote.value = [])
+  const mine = ++seq
+  timer = window.setTimeout(async () => {
+    try {
+      const r = await api.get<{ results: Hit[] }>(`/search?q=${encodeURIComponent(s.trim())}`)
+      if (mine === seq) remote.value = r.results
+    } catch {
+      /* keep local results */
+    }
+  }, 180)
+})
+const KIND: Record<string, { group: string; icon: unknown }> = {
+  task: { group: 'Tasks', icon: ListTodo },
+  chat: { group: 'Conversations', icon: MessageSquare },
+  file: { group: 'Files', icon: FileText },
+  project: { group: 'Projects', icon: FolderGit2 },
+  automation: { group: 'Automations', icon: Workflow },
+  memory: { group: 'Memory', icon: Brain },
+  knowledge: { group: 'Knowledge', icon: BookOpen },
+}
+
+interface Item { id: string; group: string; label: string; hint?: string; icon?: unknown; status?: string; fileType?: string; remote?: boolean; run: () => void }
 
 const all = computed<Item[]>(() => {
   const nav = (label: string, to: string, icon: unknown, hint = 'Go to'): Item => ({ id: 'nav' + to, group: 'Navigation', label, hint, icon, run: () => router.push(to) })
@@ -43,13 +74,30 @@ const all = computed<Item[]>(() => {
     nav('Security settings', '/settings/security', Shield, 'Settings'),
     ...tasks.items.map((t) => ({ id: t.id, group: 'Tasks', label: t.title, hint: t.id, status: t.status, run: () => router.push(`/tasks/${t.id}`) })),
     ...chat.conversations.map((c) => ({ id: c.id, group: 'Conversations', label: c.title, hint: c.updatedAt, icon: MessageSquare, run: () => router.push(`/chat/${c.id}`) })),
-    ...files.filter((f) => f.type !== 'folder').map((f) => ({ id: f.id, group: 'Files', label: f.name, hint: f.size, fileType: f.type, icon: FileText, run: () => router.push({ path: '/files', query: { f: f.id } }) })),
+    ...(backend.online ? [] : files.filter((f) => f.type !== 'folder').map((f) => ({ id: f.id, group: 'Files', label: f.name, hint: f.size, fileType: f.type, icon: FileText, run: () => router.push({ path: '/files', query: { f: f.id } }) }))),
   ]
 })
+const remoteItems = computed<Item[]>(() =>
+  remote.value.map((h) => ({
+    id: h.kind === 'task' || h.kind === 'chat' ? h.id : `${h.kind}:${h.id}`,
+    group: KIND[h.kind]?.group ?? 'Results',
+    label: h.title,
+    hint: h.sub.length > 48 ? h.sub.slice(0, 47) + '…' : h.sub,
+    icon: KIND[h.kind]?.icon,
+    fileType: h.kind === 'file' ? h.title.split('.').pop() : undefined,
+    remote: true,
+    run: () => router.push(h.to),
+  })),
+)
 
 const results = computed(() => {
   const s = q.value.trim().toLowerCase()
-  const list = s ? all.value.filter((i) => (i.label + ' ' + (i.hint ?? '') + ' ' + i.group).toLowerCase().includes(s)) : all.value.filter((i) => ['Actions', 'Navigation'].includes(i.group) || (i.group === 'Tasks' && tasks.active.some((t) => t.id === i.id)))
+  if (s) {
+    const local = all.value.filter((i) => (i.label + ' ' + (i.hint ?? '') + ' ' + i.group).toLowerCase().includes(s))
+    const ids = new Set(local.map((i) => i.id))
+    return [...local, ...remoteItems.value.filter((i) => !ids.has(i.id))].slice(0, 40)
+  }
+  const list = all.value.filter((i) => ['Actions', 'Navigation'].includes(i.group) || (i.group === 'Tasks' && tasks.active.some((t) => t.id === i.id)))
   return list.slice(0, 40)
 })
 const grouped = computed(() => {

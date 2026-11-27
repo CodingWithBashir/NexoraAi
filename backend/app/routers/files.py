@@ -11,8 +11,8 @@ from fastapi.responses import FileResponse
 
 from ..auth import current_user, require_user
 from ..documents import DocumentError, ext_of, extract_text, preview
-from ..files import resolve, save_upload, uploads_root
-from ..knowledge import get_index
+from ..files import can_access, resolve, save_upload, uploads_root
+from ..knowledge import allowed_sources, get_index
 from ..schemas import FileItem
 from ..store import store
 from ..tools.base import ToolError, human_size
@@ -28,15 +28,7 @@ def _item(file_id: str, request: Request) -> FileItem:
 
 
 def _authorize(file_id: str, request: Request) -> None:
-    """Uploads must belong to the user; task outputs to one of the user's tasks; projects are shared."""
-    user = current_user(request)
-    if user is None or file_id.startswith("project:"):
-        return
-    if file_id.startswith("upload:"):
-        _item(file_id, request)
-        return
-    t = store.task(file_id.split(":", 1)[0])
-    if not t or t.owner != user:
+    if not can_access(file_id, current_user(request)):
         raise HTTPException(404, "File not found")
 
 
@@ -113,8 +105,8 @@ def delete_file(file_id: str, request: Request) -> None:
 
 # ---------------------------------------------------------------- knowledge base
 @router.get("/knowledge")
-def knowledge() -> list[dict]:
-    return store.knowledge_sources
+def knowledge(request: Request) -> list[dict]:
+    return [{k: v for k, v in s.items() if k != "owner"} for s in store.visible(store.knowledge_sources, current_user(request))]
 
 
 @router.post("/knowledge", status_code=201)
@@ -145,16 +137,17 @@ async def add_knowledge(body: dict, request: Request) -> dict:
         "updated": datetime.now().strftime("Today %H:%M"),
         "size": human_size(len(text.encode())),
         "fileId": body.get("fileId"),
+        "owner": current_user(request),
     }
     store.knowledge_sources.insert(0, src)
     store.save()
-    return src
+    return {k: v for k, v in src.items() if k != "owner"}
 
 
 @router.delete("/knowledge/{sid}", status_code=204)
-def delete_knowledge(sid: str) -> None:
+def delete_knowledge(sid: str, request: Request) -> None:
     src = next((s for s in store.knowledge_sources if s.get("id") == sid), None)
-    if not src:
+    if not src or not store.owned(src, current_user(request)):
         raise HTTPException(404, "Source not found")
     store.knowledge_sources.remove(src)
     get_index().remove(sid)
@@ -162,8 +155,9 @@ def delete_knowledge(sid: str) -> None:
 
 
 @router.get("/knowledge/search")
-def search_knowledge(q: str, k: int = 6) -> list[dict]:
-    return [{"sourceId": h.source_id, "source": h.source, "chunk": h.chunk, "text": h.text, "score": h.score} for h in get_index().search(q, k=k)]
+def search_knowledge(q: str, request: Request, k: int = 6) -> list[dict]:
+    hits = get_index().search(q, k=k, allowed=allowed_sources(current_user(request)))
+    return [{"sourceId": h.source_id, "source": h.source, "chunk": h.chunk, "text": h.text, "score": h.score} for h in hits]
 
 
 __all__ = ["router", "uploads_root"]

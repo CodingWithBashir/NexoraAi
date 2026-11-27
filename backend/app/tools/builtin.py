@@ -290,11 +290,13 @@ async def _read_document(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     return ToolResult(output=clip(text, 30_000), detail=rel, preview=clip(text, 30_000))
 
 
-async def _search_knowledge(args: dict[str, Any], ctx: ToolContext) -> ToolResult:  # noqa: ARG001
-    from ..knowledge import get_index  # noqa: PLC0415
+async def _search_knowledge(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    from ..knowledge import allowed_sources, get_index  # noqa: PLC0415
+    from ..store import store  # noqa: PLC0415
 
     query = str(args.get("query", ""))
-    hits = get_index().search(query, k=int(args.get("k", 5) or 5))
+    task = store.task(ctx.task_id)
+    hits = get_index().search(query, k=int(args.get("k", 5) or 5), allowed=allowed_sources(task.owner if task else None))
     if not hits:
         return ToolResult(output="No matching passages in the knowledge base.", detail=query)
     out = "\n\n".join(f"[{i + 1}] {h.source} (chunk {h.chunk + 1}, score {h.score})\n{h.text}" for i, h in enumerate(hits))

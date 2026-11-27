@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+import difflib
 import re
 import shutil
 import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -74,9 +76,9 @@ STARTERS: dict[str, dict[str, str]] = {
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "dist"}
 
 
-def _project(pid: str) -> dict[str, Any]:
+def _project(pid: str, request: Request) -> dict[str, Any]:
     p = next((p for p in store.projects if p.get("id") == pid), None)
-    if not p:
+    if not p or not store.owned(p, current_user(request)):
         raise HTTPException(404, "Project not found")
     _ensure_folder(p)
     return p
@@ -96,14 +98,15 @@ def _ensure_folder(p: dict[str, Any]) -> None:
 def _stats(p: dict[str, Any]) -> dict[str, Any]:
     root = projects_root() / p["id"]
     files = [f for f in root.rglob("*") if f.is_file() and not SKIP_DIRS & set(f.relative_to(root).parts)] if root.exists() else []
-    return {**p, "files": len(files)}
+    return {**{k: v for k, v in p.items() if k != "owner"}, "files": len(files)}
 
 
 @router.get("/projects")
-def projects() -> list[dict]:
-    for p in store.projects:
+def projects(request: Request) -> list[dict]:
+    mine = store.visible(store.projects, current_user(request))
+    for p in mine:
         _ensure_folder(p)
-    return [_stats(p) for p in store.projects]
+    return [_stats(p) for p in mine]
 
 
 @router.post("/projects", status_code=201)
@@ -120,6 +123,7 @@ def create_project(body: dict[str, Any], request: Request) -> dict:
         "lang": body.get("lang") if body.get("lang") in STARTERS else "Python",
         "updated": "just now",
         "status": "idle",
+        "owner": current_user(request),
     }
     store.projects.insert(0, p)
     _ensure_folder(p)
@@ -129,8 +133,8 @@ def create_project(body: dict[str, Any], request: Request) -> dict:
 
 
 @router.get("/projects/{pid}/tree")
-def project_tree(pid: str) -> list[dict]:
-    _project(pid)
+def project_tree(pid: str, request: Request) -> list[dict]:
+    _project(pid, request)
     root = projects_root() / pid
     out = []
     for f in sorted(root.rglob("*")):
@@ -144,8 +148,8 @@ def project_tree(pid: str) -> list[dict]:
 
 
 @router.get("/projects/{pid}/files/{path:path}")
-def read_project_file(pid: str, path: str) -> dict:
-    _project(pid)
+def read_project_file(pid: str, path: str, request: Request) -> dict:
+    _project(pid, request)
     try:
         f = safe_path(projects_root() / pid, path)
     except ToolError as e:
@@ -161,8 +165,8 @@ def read_project_file(pid: str, path: str) -> dict:
 
 
 @router.put("/projects/{pid}/files/{path:path}")
-def write_project_file(pid: str, path: str, body: dict[str, Any]) -> dict:
-    p = _project(pid)
+def write_project_file(pid: str, path: str, body: dict[str, Any], request: Request) -> dict:
+    p = _project(pid, request)
     try:
         f = safe_path(projects_root() / pid, path)
     except ToolError as e:
@@ -174,8 +178,8 @@ def write_project_file(pid: str, path: str, body: dict[str, Any]) -> dict:
 
 
 @router.delete("/projects/{pid}/files/{path:path}", status_code=204)
-def delete_project_file(pid: str, path: str) -> None:
-    _project(pid)
+def delete_project_file(pid: str, path: str, request: Request) -> None:
+    _project(pid, request)
     try:
         f = safe_path(projects_root() / pid, path)
     except ToolError as e:
@@ -191,7 +195,7 @@ def delete_project_file(pid: str, path: str) -> None:
 @router.post("/projects/{pid}/exec")
 async def project_exec(pid: str, body: dict[str, Any], request: Request) -> dict:
     """Run a command typed by the user in the project terminal (same sandbox as the agent's shell tool)."""
-    p = _project(pid)
+    p = _project(pid, request)
     command = str(body.get("command", "")).strip()
     if not command:
         raise HTTPException(422, "Empty command")
@@ -210,7 +214,7 @@ async def project_exec(pid: str, body: dict[str, Any], request: Request) -> dict
 @router.post("/projects/{pid}/agent", status_code=201)
 async def project_agent(pid: str, body: dict[str, Any], request: Request) -> dict:
     """Ask the agent to work on the project: files are copied into the task workspace and results land in the task."""
-    p = _project(pid)
+    p = _project(pid, request)
     instruction = str(body.get("prompt", "")).strip()
     if not instruction:
         raise HTTPException(422, "Empty prompt")
@@ -223,15 +227,89 @@ async def project_agent(pid: str, body: dict[str, Any], request: Request) -> dic
     return t.dump()
 
 
+def _agent_copy(pid: str, task_id: str, request: Request) -> Path:
+    _project(pid, request)
+    t = store.task(task_id)
+    user = current_user(request)
+    if not t or (user is not None and t.owner != user):
+        raise HTTPException(404, "Task not found")
+    return settings.workspace / task_id / "project"
+
+
+def _changed(pid: str, src: Path) -> list[tuple[str, str, Path]]:
+    """Files the agent added (A) or modified (M) in its copy of the project."""
+    dst = projects_root() / pid
+    out: list[tuple[str, str, Path]] = []
+    if not src.is_dir():
+        return out
+    for f in sorted(src.rglob("*")):
+        rel = f.relative_to(src)
+        if not f.is_file() or SKIP_DIRS & set(rel.parts):
+            continue
+        other = dst / rel
+        if not other.exists():
+            out.append((str(rel), "A", f))
+        elif other.read_bytes() != f.read_bytes():
+            out.append((str(rel), "M", f))
+    return out
+
+
+@router.get("/projects/{pid}/changes/{task_id}")
+def project_changes(pid: str, task_id: str, request: Request) -> dict:
+    """Unified diffs between the project and the agent's working copy (``workspace/<task>/project``)."""
+    src = _agent_copy(pid, task_id, request)
+    dst = projects_root() / pid
+    changes = []
+    for rel, status, f in _changed(pid, src)[:50]:
+        new = f.read_bytes()
+        old = (dst / rel).read_bytes() if status == "M" else b""
+        if b"\x00" in new[:4096] or b"\x00" in old[:4096]:
+            changes.append({"path": rel, "status": status, "binary": True, "diff": "", "added": 0, "removed": 0})
+            continue
+        lines = list(
+            difflib.unified_diff(
+                old.decode("utf-8", "replace").splitlines(), new.decode("utf-8", "replace").splitlines(), f"a/{rel}", f"b/{rel}", n=2, lineterm=""
+            )
+        )
+        added = sum(1 for x in lines if x.startswith("+") and not x.startswith("+++"))
+        removed = sum(1 for x in lines if x.startswith("-") and not x.startswith("---"))
+        changes.append({"path": rel, "status": status, "binary": False, "diff": "\n".join(lines[:600]), "added": added, "removed": removed})
+    return {"changes": changes}
+
+
+@router.post("/projects/{pid}/apply/{task_id}")
+def apply_changes(pid: str, task_id: str, body: dict[str, Any], request: Request) -> dict:
+    """Copy the agent's added/modified files into the project. ``paths`` limits it to some files."""
+    src = _agent_copy(pid, task_id, request)
+    only = set(body.get("paths") or [])
+    root = projects_root() / pid
+    applied = []
+    for rel, _status, f in _changed(pid, src):
+        if only and rel not in only:
+            continue
+        try:
+            dest = safe_path(root, rel)
+        except ToolError:
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, dest)
+        applied.append(rel)
+    p = _project(pid, request)
+    p["updated"] = "just now"
+    store.log("info", "projects", f"{pid}: applied {len(applied)} file(s) from {task_id}", actor(request))
+    store.save()
+    return {"applied": applied}
+
+
 # ---------------------------------------------------------------- automations
 DEFAULT_STEPS = [
     {"id": "n2", "kind": "agent", "title": "Do the work", "prompt": "", "tools": ["Browser", "Python"], "approval": False},
 ]
 
 
-def _automation(aid: str) -> dict[str, Any]:
+def _automation(aid: str, request: Request | None = None) -> dict[str, Any]:
     a = next((a for a in store.automations if a.get("id") == aid), None)
-    if not a:
+    if not a or (request is not None and not store.owned(a, current_user(request))):
         raise HTTPException(404, "Automation not found")
     return a
 
@@ -245,15 +323,15 @@ def _public(a: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/automations")
-def automations() -> list[dict]:
+def automations(request: Request) -> list[dict]:
     sync_status()
-    return [_public(a) for a in store.automations]
+    return [_public(a) for a in store.visible(store.automations, current_user(request))]
 
 
 @router.get("/automations/{aid}")
-def automation(aid: str) -> dict:
+def automation(aid: str, request: Request) -> dict:
     sync_status()
-    return _public(_automation(aid))
+    return _public(_automation(aid, request))
 
 
 @router.post("/automations", status_code=201)
@@ -277,8 +355,8 @@ def create_automation(body: dict[str, Any], request: Request) -> dict:
 
 @router.put("/automations/{aid}")
 @router.patch("/automations/{aid}")
-def update_automation(aid: str, body: dict[str, Any]) -> dict:
-    a = _automation(aid)
+def update_automation(aid: str, body: dict[str, Any], request: Request) -> dict:
+    a = _automation(aid, request)
     for k in ("name", "trigger", "enabled", "steps"):
         if k in body:
             a[k] = body[k]
@@ -288,14 +366,14 @@ def update_automation(aid: str, body: dict[str, Any]) -> dict:
 
 
 @router.delete("/automations/{aid}", status_code=204)
-def delete_automation(aid: str) -> None:
-    store.automations.remove(_automation(aid))
+def delete_automation(aid: str, request: Request) -> None:
+    store.automations.remove(_automation(aid, request))
     store.save()
 
 
 @router.post("/automations/{aid}/run", status_code=201)
 async def run_now(aid: str, request: Request) -> dict:
-    a = _automation(aid)
+    a = _automation(aid, request)
     t = run_automation(a, current_user(request))
     store.save()
     return {"automation": _public(a), "task": t.dump()}
@@ -339,6 +417,10 @@ async def browser_action(sid: str, action: str, body: dict[str, Any], request: R
             snap = await b.scroll(sid, str(body.get("direction", "down")))
         elif action == "back":
             snap = await b.back(sid)
+        elif action == "forward":
+            snap = await b.forward(sid)
+        elif action == "key":
+            snap = await b.press(sid, str(body.get("key", "")))
         elif action == "snapshot":
             snap = await b.snapshot(sid)
         elif action == "close":

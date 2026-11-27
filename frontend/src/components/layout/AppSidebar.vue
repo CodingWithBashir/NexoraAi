@@ -3,12 +3,16 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   House, MessageSquare, ListTodo, Globe, Telescope, FolderOpen, FolderGit2, Brain, Wrench, Workflow,
-  Settings, Search, Bell, Sun, Moon, SquarePen, PanelLeftClose, PanelLeft, ChevronDown, X,
+  Settings, Search, Bell, Sun, Moon, SquarePen, PanelLeftClose, PanelLeft, ChevronDown, X, LogOut,
 } from 'lucide-vue-next'
 import NxLogo from '@/components/ui/NxLogo.vue'
 import NxStatus from '@/components/ui/NxStatus.vue'
 import { useUi } from '@/stores/ui'
 import { useTasks } from '@/stores/tasks'
+import { useAuth } from '@/stores/auth'
+import { useUsage } from '@/stores/usage'
+import { useBackend } from '@/stores/backend'
+import { useSettings } from '@/stores/settings'
 
 const props = defineProps<{ rail: boolean; mobile: boolean }>()
 const ui = useUi()
@@ -19,6 +23,13 @@ const router = useRouter()
 const unread = computed(() => ui.notifications.filter((n) => !n.read).length)
 const activeCount = computed(() => tasks.active.length)
 const recent = computed(() => tasks.items.slice(0, 5))
+const auth = useAuth()
+const usage = useUsage()
+const backend = useBackend()
+const settings = useSettings()
+/** Signed-in name, else the name from Settings → General (single-user mode). */
+const userName = computed(() => (auth.user ? auth.displayName : settings.general.name || 'You'))
+const userSub = computed(() => usage.label ?? (backend.online ? (auth.email ?? 'Local workspace') : 'Demo mode · offline'))
 
 const primary = computed(() => [
   { to: '/', label: 'Home', icon: House, exact: true },
@@ -119,11 +130,12 @@ const showLabels = computed(() => !props.rail || props.mobile)
         <span v-if="showLabels" class="nav-label">Settings</span>
       </a>
       <div class="user" :class="{ compact: !showLabels }">
-        <span class="avatar">B</span>
-        <div v-if="showLabels" class="grow">
-          <div class="truncate" style="font-weight: 500">Bashir</div>
-          <div class="faint" style="font-size: 11px">Pro plan · 62% used</div>
+        <span class="avatar" :title="auth.email ?? userName">{{ userName.slice(0, 1).toUpperCase() }}</span>
+        <div v-if="showLabels" class="grow" style="min-width: 0">
+          <div class="truncate" style="font-weight: 500">{{ userName }}</div>
+          <RouterLink to="/settings/models" class="faint truncate usage-line" :class="{ warn: (usage.percent ?? 0) >= 80 }" :title="auth.email ?? undefined">{{ userSub }}</RouterLink>
         </div>
+        <button v-if="showLabels && auth.required" class="icon-btn icon-btn-sm" title="Sign out" aria-label="Sign out" @click="auth.signOut()"><LogOut /></button>
         <button v-if="showLabels" class="icon-btn icon-btn-sm" :title="ui.theme === 'dark' ? 'Light theme' : 'Dark theme'" aria-label="Toggle theme" @click="ui.toggleTheme()">
           <Sun v-if="ui.theme === 'dark'" /><Moon v-else />
         </button>
@@ -134,6 +146,17 @@ const showLabels = computed(() => !props.rail || props.mobile)
 </template>
 
 <style scoped>
+.usage-line {
+  display: block;
+  font-size: 11px;
+  text-decoration: none;
+}
+.usage-line:hover {
+  color: var(--text-secondary);
+}
+.usage-line.warn {
+  color: var(--warning);
+}
 .sidebar {
   width: var(--sidebar-w);
   flex: none;

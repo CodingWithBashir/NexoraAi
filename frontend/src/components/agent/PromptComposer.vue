@@ -1,21 +1,37 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
-import { Paperclip, ArrowUp, Square, Wrench, Bot, X, Mic, Globe, Telescope, Code2 } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { Paperclip, ArrowUp, Square, Wrench, Bot, X, Mic, MicOff, Globe, Telescope, Code2, LoaderCircle } from 'lucide-vue-next'
 import ModelPicker from './ModelPicker.vue'
 import FileIcon from '@/components/ui/FileIcon.vue'
 import { useSettings } from '@/stores/settings'
+import { useBackend } from '@/stores/backend'
+import { useUi } from '@/stores/ui'
+import { upload } from '@/api/client'
+import type { Attachment } from '@/types'
+
+export interface ComposerPayload {
+  text: string
+  model: string
+  agent: boolean
+  mode: string
+  attachments: Attachment[]
+}
 
 const props = withDefaults(
-  defineProps<{ placeholder?: string; streaming?: boolean; showAgent?: boolean; size?: 'md' | 'lg'; autofocus?: boolean; mode?: string; modes?: boolean }>(),
+  defineProps<{ placeholder?: string; streaming?: boolean; showAgent?: boolean; size?: 'md' | 'lg'; autofocus?: boolean; mode?: string; modes?: boolean; initialAttachments?: Attachment[] }>(),
   { placeholder: 'Message Nexora…', showAgent: true, size: 'md' },
 )
-const emit = defineEmits<{ submit: [payload: { text: string; model: string; agent: boolean; attachments: { name: string; type: string; size: string }[] }]; stop: [] }>()
+const emit = defineEmits<{ submit: [payload: ComposerPayload]; stop: [] }>()
+const backend = useBackend()
+const ui = useUi()
 const settings = useSettings()
 const text = defineModel<string>('text', { default: '' })
 const model = ref(settings.defaultModel)
 const agent = ref(settings.general.agentMode)
 const toolsOpen = ref(false)
-const attachments = ref<{ name: string; type: string; size: string }[]>([])
+const attachments = ref<(Attachment & { uploading?: boolean })[]>([...(props.initialAttachments ?? [])])
+watch(() => props.initialAttachments, (a) => a?.length && (attachments.value = [...a]))
+const uploading = computed(() => attachments.value.some((a) => a.uploading))
 const ta = ref<HTMLTextAreaElement>()
 const fileInput = ref<HTMLInputElement>()
 const activeMode = ref(props.mode ?? 'auto')
@@ -30,8 +46,9 @@ watch(text, () => nextTick(resize))
 
 function submit() {
   if (props.streaming) return emit('stop')
-  if (!text.value.trim()) return
-  emit('submit', { text: text.value.trim(), model: model.value, agent: agent.value, attachments: attachments.value })
+  if (!text.value.trim() || uploading.value) return
+  stopVoice()
+  emit('submit', { text: text.value.trim(), model: model.value, agent: agent.value, mode: activeMode.value, attachments: attachments.value.map(({ uploading: _u, ...a }) => a) })
   text.value = ''
   attachments.value = []
 }
@@ -42,13 +59,63 @@ function onKey(e: KeyboardEvent) {
   }
 }
 function onFiles(e: Event) {
-  const list = (e.target as HTMLInputElement).files
+  const input = e.target as HTMLInputElement
+  const list = input.files
   if (!list) return
   for (const f of Array.from(list)) {
     const ext = f.name.split('.').pop()?.toLowerCase() ?? 'txt'
-    attachments.value.push({ name: f.name, type: ext, size: f.size > 1e6 ? (f.size / 1e6).toFixed(1) + ' MB' : Math.ceil(f.size / 1e3) + ' KB' })
+    const size = f.size > 1e6 ? (f.size / 1e6).toFixed(1) + ' MB' : Math.ceil(f.size / 1e3) + ' KB'
+    attachments.value.push({ name: f.name, type: ext, size, uploading: backend.online })
+    if (!backend.online) continue // offline demo: name only
+    const entry = attachments.value[attachments.value.length - 1] // reactive proxy: updates re-render the chip
+    upload(f)
+      .then((u) => Object.assign(entry, { id: u.id, size: u.size, uploading: false }))
+      .catch((err) => {
+        attachments.value.splice(attachments.value.indexOf(entry), 1)
+        ui.toast(`Upload failed: ${err instanceof Error ? err.message : err}`, 'error')
+      })
   }
+  input.value = ''
 }
+
+/* ---- Voice input (Web Speech API; Chrome, Edge, Safari) ---- */
+type Recognition = { lang: string; interimResults: boolean; continuous: boolean; start(): void; stop(): void; onresult: ((e: any) => void) | null; onend: (() => void) | null; onerror: ((e: any) => void) | null }
+const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+const voiceSupported = !!SpeechRecognition
+const listening = ref(false)
+let rec: Recognition | null = null
+let baseText = ''
+function toggleVoice() {
+  if (listening.value) return stopVoice()
+  if (!voiceSupported) return ui.toast('Voice input is not supported in this browser', 'info')
+  rec = new SpeechRecognition() as Recognition
+  rec.lang = navigator.language || 'en-US'
+  rec.interimResults = true
+  rec.continuous = true
+  baseText = text.value ? text.value.replace(/\s*$/, ' ') : ''
+  rec.onresult = (e: any) => {
+    let finalText = ''
+    let interim = ''
+    for (let i = 0; i < e.results.length; i++) {
+      const r = e.results[i]
+      if (r.isFinal) finalText += r[0].transcript
+      else interim += r[0].transcript
+    }
+    text.value = (baseText + finalText + interim).replace(/\s+/g, ' ').trimStart()
+  }
+  rec.onerror = (e: any) => {
+    if (e.error === 'not-allowed') ui.toast('Microphone access was blocked', 'error')
+    listening.value = false
+  }
+  rec.onend = () => (listening.value = false)
+  rec.start()
+  listening.value = true
+}
+function stopVoice() {
+  rec?.stop()
+  listening.value = false
+}
+onBeforeUnmount(stopVoice)
 const modeList = [
   { id: 'auto', label: 'Auto', icon: Bot },
   { id: 'research', label: 'Deep research', icon: Telescope },
@@ -62,9 +129,9 @@ defineExpose({ focus: () => ta.value?.focus() })
   <form class="composer" :class="[size, { focused: false }]" @submit.prevent="submit">
     <div v-if="attachments.length" class="atts">
       <span v-for="(a, i) in attachments" :key="i" class="att">
-        <FileIcon :type="a.type" :size="14" />
+        <LoaderCircle v-if="a.uploading" class="spin" :size="14" /><FileIcon v-else :type="a.type" :size="14" />
         <span class="truncate">{{ a.name }}</span>
-        <span class="faint">{{ a.size }}</span>
+        <span class="faint">{{ a.uploading ? 'Uploading…' : a.size }}</span>
         <button type="button" class="icon-btn icon-btn-sm" aria-label="Remove attachment" @click="attachments.splice(i, 1)"><X /></button>
       </span>
     </div>
@@ -94,9 +161,20 @@ defineExpose({ focus: () => ta.value?.focus() })
       </button>
       <span v-if="activeMode !== 'auto'" class="pill pill-accent">{{ modeList.find((m) => m.id === activeMode)?.label }}</span>
       <span class="spacer" />
-      <button type="button" class="icon-btn hide-sm" title="Voice input" aria-label="Voice input"><Mic /></button>
+      <button
+        v-if="voiceSupported"
+        type="button"
+        class="icon-btn hide-sm"
+        :class="{ rec: listening }"
+        :title="listening ? 'Stop dictation' : 'Voice input'"
+        :aria-label="listening ? 'Stop dictation' : 'Voice input'"
+        :aria-pressed="listening"
+        @click="toggleVoice"
+      >
+        <MicOff v-if="listening" /><Mic v-else />
+      </button>
       <ModelPicker v-model="model" />
-      <button type="submit" class="send" :class="{ stop: streaming }" :disabled="!streaming && !text.trim()" :aria-label="streaming ? 'Stop generating' : 'Send'">
+      <button type="submit" class="send" :class="{ stop: streaming }" :disabled="!streaming && (!text.trim() || uploading)" :aria-label="streaming ? 'Stop generating' : 'Send'">
         <Square v-if="streaming" class="sq" /><ArrowUp v-else />
       </button>
     </div>
@@ -104,6 +182,25 @@ defineExpose({ focus: () => ta.value?.focus() })
 </template>
 
 <style scoped>
+.icon-btn.rec {
+  color: var(--danger);
+  background: var(--danger-soft);
+  animation: pulse 1.4s var(--ease) infinite;
+}
+@keyframes pulse {
+  50% {
+    box-shadow: 0 0 0 4px var(--danger-soft);
+  }
+}
+.spin {
+  animation: spin 0.9s linear infinite;
+  color: var(--accent);
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .composer {
   position: relative;
   display: flex;

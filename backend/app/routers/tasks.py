@@ -13,6 +13,7 @@ from ..agent.runtime import get_runtime
 from ..auth import actor, current_user, require_user
 from ..config import settings
 from ..events import bus, sse
+from ..files import allowed_attachments, copy_attachments
 from ..schemas import ApprovalDecision, Task, TaskCreate, TaskMessageIn
 from ..store import store
 from ..tools.base import ToolError, safe_path
@@ -59,6 +60,7 @@ def list_tasks(request: Request, status: str | None = None) -> list[dict]:
 
 @router.post("", status_code=201)
 async def create_task(body: TaskCreate, request: Request) -> dict:
+    body.attachments = allowed_attachments(body.attachments, current_user(request))
     return new_task(body, current_user(request), actor(request)).dump()
 
 
@@ -72,13 +74,12 @@ async def task_message(task_id: str, body: TaskMessageIn, request: Request) -> d
     """Steer a running task, or continue a finished one with a follow-up."""
     t = _get(task_id, request)
     text = body.content.strip()
-    if body.attachments:
-        text += "\n\n(Attached: " + ", ".join(a.name for a in body.attachments) + ")"
+    atts = allowed_attachments(body.attachments, current_user(request))
+    if atts:
+        # Copy first so the agent can read them as soon as it sees the message.
+        paths = copy_attachments(atts, settings.workspace / task_id)
+        text += "\n\n(Attached: " + ", ".join(paths or [a.name for a in atts]) + ")"
     mode = get_runtime().steer(task_id, text)
-    if mode == "followup" and body.attachments:
-        from ..files import copy_attachments  # noqa: PLC0415
-
-        copy_attachments(body.attachments, settings.workspace / task_id)
     store.log("info", "api", f"{t.id} {'instruction' if mode == 'queued' else 'follow-up'}: {text[:80]}", actor(request))
     return {"mode": mode, "task": t.dump()}
 

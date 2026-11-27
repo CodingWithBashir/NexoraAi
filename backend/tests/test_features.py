@@ -245,6 +245,26 @@ async def test_project_files_and_terminal(client):
     assert (await client.get("/api/projects/my-tool/files/..%2F..%2Fsecret")).status_code in (400, 404)
 
 
+async def test_project_agent_changes_and_apply(client):
+    await client.post("/api/projects", json={"name": "diffy", "lang": "Python"})
+    t = (await client.post("/api/projects/diffy/agent", json={"prompt": "Add a helper"})).json()
+    copy = settings.workspace / t["id"] / "project"
+    assert (copy / "main.py").is_file()  # the agent works on a copy
+    (copy / "main.py").write_text("print('changed')\n")
+    (copy / "helper.py").write_text("X = 1\n")
+    ch = (await client.get(f"/api/projects/diffy/changes/{t['id']}")).json()["changes"]
+    by = {c["path"]: c for c in ch}
+    assert by["main.py"]["status"] == "M" and "+print('changed')" in by["main.py"]["diff"]
+    assert by["helper.py"]["status"] == "A" and by["helper.py"]["added"] == 1
+    r = (await client.post(f"/api/projects/diffy/apply/{t['id']}", json={"paths": ["helper.py"]})).json()
+    assert r["applied"] == ["helper.py"]
+    assert (await client.get("/api/projects/diffy/files/helper.py")).json()["content"] == "X = 1\n"
+    assert "Hello" in (await client.get("/api/projects/diffy/files/main.py")).json()["content"]  # not applied
+    ch = (await client.get(f"/api/projects/diffy/changes/{t['id']}")).json()["changes"]
+    assert [c["path"] for c in ch] == ["main.py"]
+    assert (await client.get("/api/projects/diffy/changes/NX-999")).status_code == 404
+
+
 # ---------------------------------------------------------------- auth
 @pytest.fixture
 def supabase_auth():
@@ -275,6 +295,58 @@ async def test_auth_requires_token_and_scopes_data(client, supabase_auth):
     # EventSource-style query token
     assert (await client.get(f"/api/tasks/{t['id']}?access_token={supabase_auth('alice')}")).status_code == 200
     await wait_for(client.__class__(transport=client._transport, base_url="http://test", headers=alice), t["id"], {"completed", "failed"})
+
+
+async def test_auth_scopes_uploads_knowledge_and_automations(client, supabase_auth):
+    alice = {"Authorization": f"Bearer {supabase_auth('alice')}"}
+    bob = {"Authorization": f"Bearer {supabase_auth('bob')}"}
+    up = (await client.post("/api/uploads", files={"file": ("secret.txt", b"zanzibar quarterly revenue figures", "text/plain")}, headers=alice)).json()
+    # Bob can neither read Alice's upload nor smuggle it into his own task or knowledge base.
+    assert (await client.get(f"/api/files/{up['id']}/content", headers=bob)).status_code == 404
+    assert (await client.get(f"/api/files/{up['id']}/content", headers=alice)).status_code == 200
+    t = (await client.post("/api/tasks", json={"prompt": "Read it", "attachments": [up]}, headers=bob)).json()
+    assert not t.get("attachments")
+    assert (await client.post("/api/knowledge", json={"fileId": up["id"]}, headers=bob)).status_code == 404
+
+    src = (await client.post("/api/knowledge", json={"fileId": up["id"]}, headers=alice)).json()
+    assert "owner" not in src
+    assert [s["id"] for s in (await client.get("/api/knowledge", headers=alice)).json()] == [src["id"]]
+    assert (await client.get("/api/knowledge", headers=bob)).json() == []
+    assert (await client.get("/api/knowledge/search?q=zanzibar revenue", headers=alice)).json()
+    assert (await client.get("/api/knowledge/search?q=zanzibar revenue", headers=bob)).json() == []
+    assert (await client.delete(f"/api/knowledge/{src['id']}", headers=bob)).status_code == 404
+
+    a = (await client.post("/api/automations", json={"name": "Alice's digest"}, headers=alice)).json()
+    assert [x["id"] for x in (await client.get("/api/automations", headers=bob)).json()] == []
+    assert (await client.get(f"/api/automations/{a['id']}", headers=bob)).status_code == 404
+    assert (await client.post(f"/api/automations/{a['id']}/run", headers=bob)).status_code == 404
+    assert (await client.patch(f"/api/automations/{a['id']}", json={"enabled": False}, headers=bob)).status_code == 404
+    assert (await client.get(f"/api/automations/{a['id']}", headers=alice)).json()["name"] == "Alice's digest"
+    await wait_for(client.__class__(transport=client._transport, base_url="http://test", headers=bob), t["id"], {"completed", "failed"})
+
+
+async def test_auth_scopes_projects(client, supabase_auth):
+    alice = {"Authorization": f"Bearer {supabase_auth('alice')}"}
+    bob = {"Authorization": f"Bearer {supabase_auth('bob')}"}
+    p = (await client.post("/api/projects", json={"name": "alice-app"}, headers=alice)).json()
+    assert "owner" not in p
+    assert [x["id"] for x in (await client.get("/api/projects", headers=alice)).json()] == ["alice-app"]
+    assert (await client.get("/api/projects", headers=bob)).json() == []
+    assert (await client.get(f"/api/projects/{p['id']}/tree", headers=bob)).status_code == 404
+    assert (await client.get(f"/api/projects/{p['id']}/files/main.py", headers=bob)).status_code == 404
+    assert (await client.put(f"/api/projects/{p['id']}/files/x.py", json={"content": "1"}, headers=bob)).status_code == 404
+    assert (await client.post(f"/api/projects/{p['id']}/exec", json={"command": "ls"}, headers=bob)).status_code == 404
+    assert (await client.get(f"/api/files/project:{p['id']}/main.py/content", headers=bob)).status_code == 404
+    assert (await client.get(f"/api/projects/{p['id']}/files/main.py", headers=alice)).status_code == 200
+
+
+async def test_thread_messages_are_timestamped(client):
+    t = (await client.post("/api/tasks", json={"prompt": "Write a summary and email it to the team"})).json()
+    await wait_for(client, t["id"], {"awaiting_approval"})
+    await client.post(f"/api/tasks/{t['id']}/messages", json={"content": "Shorter please"})
+    await client.post(f"/api/tasks/{t['id']}/approve", json={})
+    done = await wait_for(client, t["id"], {"completed", "failed"})
+    assert all(m.get("at") for m in done["thread"])
 
 
 def test_auth_off_by_default():
@@ -346,3 +418,17 @@ async def test_private_addresses_blocked_for_agent_browser(client):
     assert not is_public_url("http://127.0.0.1:8000/api/health")
     assert not is_public_url("file:///etc/passwd")
     assert is_public_url("data:text/html,hi")
+
+
+async def test_dashboard_and_global_search(client):
+    t = (await client.post("/api/tasks", json={"prompt": "Summarise the okapi conservation report"})).json()
+    await client.post("/api/knowledge", json={"name": "Okapi notes", "text": "The okapi lives in the Ituri rainforest."})
+    d = (await client.get("/api/dashboard")).json()
+    assert d["counts"]["tasks"] >= 1 and "spendUsd" in d["usage"] and d["storageBytes"] >= 0
+    assert {"running", "waiting", "mode"} <= set(d["sandboxes"])
+    r = (await client.get("/api/search?q=okapi")).json()["results"]
+    kinds = {x["kind"] for x in r}
+    assert {"task", "knowledge"} <= kinds
+    assert any(x["to"] == f"/tasks/{t['id']}" for x in r)
+    assert (await client.get("/api/search?q=o")).json()["results"] == []
+    await wait_for(client, t["id"], {"completed", "failed"})

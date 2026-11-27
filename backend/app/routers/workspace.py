@@ -6,6 +6,7 @@ import platform
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -219,8 +220,94 @@ def read_all(request: Request) -> dict:
 
 
 @router.get("/logs")
-def logs(level: str | None = None, limit: int = 200) -> list[dict]:
-    return [entry.dump() for entry in store.logs if not level or entry.level == level][:limit]
+def logs(request: Request, level: str | None = None, limit: int = 200) -> list[dict]:
+    # With accounts on, each user only sees their own entries (the audit trail is shared server-side).
+    me = actor(request) if current_user(request) else None
+    return [entry.dump() for entry in store.logs if (not level or entry.level == level) and (me is None or entry.actor == me)][:limit]
+
+
+# ---------------------------------------------------------------- dashboard & global search
+def _dir_bytes(path: Path) -> int:
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) if path.exists() else 0
+
+
+@router.get("/dashboard")
+def dashboard(request: Request) -> dict:
+    """Numbers for the home screen, scoped to the signed-in user."""
+    user = current_user(request)
+    rt = get_runtime()
+    mine = store.visible(store.tasks, user)
+    ws = settings.workspace
+    if user is None:
+        storage = _dir_bytes(ws)
+    else:
+        uploads = {f.id.split(":", 1)[1].split("/", 1)[0] for f in store.visible(store.files, user) if f.id.startswith("upload:")}
+        storage = sum(_dir_bytes(ws / t.id) for t in mine) + sum(_dir_bytes(ws / "_uploads" / u) for u in uploads)
+        storage += sum(_dir_bytes(ws / "projects" / p["id"]) for p in store.visible(store.projects, user))
+    me = actor(request) if user else None
+    files = [f for f in store.visible(store.files, user) if ":" in f.id]
+    return {
+        "usage": usage(request),
+        "storageBytes": storage,
+        "sandboxes": {
+            "running": sum(rt.is_running(t.id) for t in mine),
+            "waiting": sum(t.status == "awaiting_approval" for t in mine),
+            "mode": settings.sandbox,
+        },
+        "counts": {
+            "tasks": len(mine),
+            "completed": sum(t.status == "completed" for t in mine),
+            "failed": sum(t.status == "failed" for t in mine),
+            "files": len(files),
+            "projects": len(store.visible(store.projects, user)),
+            "automations": len(store.visible(store.automations, user)),
+            "knowledge": len(store.visible(store.knowledge_sources, user)),
+        },
+        "activity": [e.dump() for e in store.logs if me is None or e.actor == me][:6],
+        "recentFiles": [{**f.dump(), "stored": True} for f in files[:4]],
+    }
+
+
+@router.get("/search")
+def search(q: str, request: Request, limit: int = 30) -> dict:
+    """Global search across tasks, chats, files, projects, automations, memory and the knowledge base."""
+    from ..knowledge import allowed_sources, get_index  # noqa: PLC0415
+
+    user = current_user(request)
+    needle = q.strip().lower()
+    if len(needle) < 2:
+        return {"results": []}
+    out: list[dict[str, Any]] = []
+
+    def add(kind: str, id_: str, title: str, sub: str, to: str) -> None:
+        out.append({"kind": kind, "id": id_, "title": title, "sub": sub, "to": to})
+
+    for t in store.visible(store.tasks, user):
+        if needle in t.title.lower() or needle in t.prompt.lower() or needle == t.id.lower():
+            add("task", t.id, t.title, f"{t.id} · {t.status.replace('_', ' ')}", f"/tasks/{t.id}")
+    for c in store.visible(store.conversations, user):
+        hit = needle in c.title.lower() or any(needle in (m.content or "").lower() for m in c.messages)
+        if hit:
+            add("chat", c.id, c.title, f"Chat · {c.updated_at}", f"/chat/{c.id}")
+    for f in store.visible(store.files, user):
+        if needle in f.name.lower():
+            add("file", f.id, f.name, f"{f.source} · {f.size}", f"/files?f={f.id}")
+    for p in store.visible(store.projects, user):
+        if needle in p["name"].lower() or needle in str(p.get("description", "")).lower():
+            add("project", p["id"], p["name"], p.get("description") or "Project", f"/projects/{p['id']}")
+    for a in store.visible(store.automations, user):
+        if needle in str(a.get("name", "")).lower():
+            add("automation", a["id"], a["name"], a.get("trigger", ""), f"/automations/{a['id']}")
+    for m in store.visible(store.memory, user):
+        if needle in m.text.lower():
+            add("memory", m.id, m.text[:90], f"Memory · {m.category}", "/memory/facts")
+    seen: set[str] = set()
+    for h in get_index().search(q, k=8, allowed=allowed_sources(user)):
+        if h.source_id in seen:
+            continue
+        seen.add(h.source_id)
+        add("knowledge", f"{h.source_id}#{h.chunk}", h.source, h.text[:120].replace("\n", " "), "/memory/knowledge")
+    return {"results": out[:limit]}
 
 
 # ---------------------------------------------------------------- system (public: health, auth config)

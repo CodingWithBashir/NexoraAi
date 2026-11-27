@@ -1,6 +1,10 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { useAuth } from '@/stores/auth'
 
 const routes: RouteRecordRaw[] = [
+  // Standalone pages (no app shell). `public` pages are reachable without signing in.
+  { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue'), meta: { title: 'Sign in', standalone: true, public: true } },
+  { path: '/share/:token', name: 'share', component: () => import('@/views/SharedTaskView.vue'), meta: { title: 'Shared task', standalone: true, public: true } },
   { path: '/', name: 'home', component: () => import('@/views/DashboardView.vue'), meta: { title: 'Home' } },
   { path: '/chat/:id?', name: 'chat', component: () => import('@/views/ChatView.vue'), meta: { title: 'Chat' } },
   { path: '/tasks', name: 'tasks', component: () => import('@/views/TasksView.vue'), meta: { title: 'Tasks' } },
@@ -38,6 +42,14 @@ const router = createRouter({
   history: createWebHistory(),
   routes,
   scrollBehavior: () => ({ top: 0 }),
+})
+
+// Accounts are only enforced when the backend runs with Supabase auth (see stores/auth.ts).
+router.beforeEach(async (to) => {
+  if (to.meta.public) return true
+  const auth = useAuth()
+  if (await auth.init()) return true
+  return { name: 'login', query: to.fullPath !== '/' ? { next: to.fullPath } : {} }
 })
 
 router.afterEach((to) => {

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { tasks as seed } from '@/data/mock'
-import type { Task, TaskEvent, ToolKind } from '@/types'
+import type { Attachment, Task, TaskEvent, ToolKind } from '@/types'
 import { api } from '@/api/client'
 import { useBackend } from './backend'
 import { useSettings } from './settings'
@@ -165,9 +165,12 @@ export const useTasks = defineStore('tasks', () => {
   const resume = (id: string) => (online() ? act(id, 'resume', 'Resumed') : useUi().toast('Resumed (demo)', 'info'))
   const stop = (id: string) => (online() ? act(id, 'stop', 'Stopped') : useUi().toast('Stopped (demo)', 'info'))
 
-  async function create(prompt: string, model = 'nexora-pro'): Promise<Task> {
+  async function create(prompt: string, model = 'nexora-pro', attachments: Attachment[] = [], mode = 'auto'): Promise<Task> {
     if (online()) {
-      const t = await api.post<Task>('/tasks', { prompt, model })
+      const t =
+        mode === 'research'
+          ? await api.post<Task>('/research', { query: prompt, model })
+          : await api.post<Task>('/tasks', { prompt, model, attachments: attachments.filter((a) => a.id), tags: mode === 'auto' ? [] : [mode[0].toUpperCase() + mode.slice(1)] })
       upsert(t)
       return t
     }
@@ -202,5 +205,37 @@ export const useTasks = defineStore('tasks', () => {
     return t
   }
 
-  return { items, byId, counts, active, startSimulation, replaceAll, upsert, approve, deny, retry, pause, resume, stop, create }
+  /**
+   * Steer a running task (queued for the agent's next step) or, once finished, continue it with a follow-up.
+   * Offline: appended locally so the conversation is still visible in the demo.
+   */
+  async function message(id: string, content: string, attachments: Attachment[] = []): Promise<'queued' | 'followup'> {
+    if (online()) {
+      const r = await api.post<{ mode: 'queued' | 'followup'; task: Task }>(`/tasks/${id}/messages`, { content, attachments: attachments.filter((a) => a.id) })
+      upsert(r.task)
+      return r.mode
+    }
+    const t = byId(id)
+    const running = !!t && ['running', 'planning', 'queued', 'awaiting_approval', 'paused'].includes(t.status)
+    t?.thread?.push({ id: 'm' + Date.now(), role: 'user', content, time: now().slice(0, 5), kind: running ? 'instruction' : 'followup' })
+    if (t && !t.thread) t.thread = [{ id: 'm' + Date.now(), role: 'user', content, time: now().slice(0, 5), kind: running ? 'instruction' : 'followup' }]
+    useUi().toast(running ? 'Instruction noted (demo — connect the backend to steer real runs)' : 'Follow-ups need the backend', 'info')
+    return running ? 'queued' : 'followup'
+  }
+
+  /** Create (or reuse) a public read-only replay link. Returns an absolute URL. */
+  async function share(id: string): Promise<string> {
+    if (!online()) throw new Error('Sharing needs the backend')
+    const r = await api.post<{ token: string; path: string }>(`/tasks/${id}/share`)
+    const t = byId(id)
+    if (t) t.shareToken = r.token
+    return location.origin + r.path
+  }
+  async function unshare(id: string) {
+    await api.del(`/tasks/${id}/share`)
+    const t = byId(id)
+    if (t) t.shareToken = undefined
+  }
+
+  return { items, byId, counts, active, startSimulation, replaceAll, upsert, approve, deny, retry, pause, resume, stop, create, message, share, unshare }
 })

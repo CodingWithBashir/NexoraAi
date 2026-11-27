@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
-import { reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
+import { api } from '@/api/client'
 import { models as seedModels } from '@/data/mock'
 import type { ModelInfo } from '@/types'
 
@@ -31,5 +32,44 @@ export const useSettings = defineStore('settings', () => {
 
   const modelName = (id: string) => models.value.find((m) => m.id === id)?.name ?? id
 
-  return { models, defaultModel, modelConfig, general, security, sitePermissions, browser, modelName }
+  /** Spending limits enforced by the agent runtime (USD; null = no limit). */
+  const budget = reactive<{ monthlyUsd: number | null; perTaskUsd: number | null }>({ monthlyUsd: null, perTaskUsd: null })
+
+  /* ---- Backend sync: preferences persist server-side (the agent reads modelConfig, sitePermissions, budget). ---- */
+  let syncing = false
+  let saveTimer: number | undefined
+  async function load() {
+    try {
+      const p = await api.get<Record<string, any>>('/preferences')
+      syncing = true
+      if (p.defaultModel) defaultModel.value = p.defaultModel
+      if (p.modelConfig) Object.assign(modelConfig, p.modelConfig)
+      if (p.general) Object.assign(general, p.general)
+      if (p.security) Object.assign(security, p.security)
+      if (p.browser) Object.assign(browser, p.browser)
+      if (Array.isArray(p.sitePermissions)) sitePermissions.value = p.sitePermissions
+      if (p.budget) Object.assign(budget, p.budget)
+      const remote = await api.get<ModelInfo[]>('/models').catch(() => null)
+      if (remote?.length) models.value = remote
+    } catch {
+      return
+    } finally {
+      setTimeout(() => (syncing = false))
+    }
+    watch(
+      [defaultModel, modelConfig, general, security, browser, sitePermissions, budget],
+      () => {
+        if (syncing) return
+        window.clearTimeout(saveTimer)
+        saveTimer = window.setTimeout(() => {
+          api
+            .put('/preferences', { defaultModel: defaultModel.value, modelConfig, general, security, browser, sitePermissions: sitePermissions.value, budget })
+            .catch(() => {})
+        }, 600)
+      },
+      { deep: true },
+    )
+  }
+
+  return { models, defaultModel, modelConfig, general, security, sitePermissions, browser, budget, modelName, load }
 })

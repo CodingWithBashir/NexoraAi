@@ -4,6 +4,8 @@ import { api, subscribe } from '@/api/client'
 import type { NotificationItem, Task } from '@/types'
 import { useTasks } from './tasks'
 import { useUi } from './ui'
+import { useUsage } from './usage'
+import { useSettings } from './settings'
 
 interface Health {
   status: string
@@ -37,16 +39,27 @@ export const useBackend = defineStore('backend', () => {
     const [taskList, notes] = await Promise.all([api.get<Task[]>('/tasks'), api.get<NotificationItem[]>('/notifications')])
     tasks.replaceAll(taskList)
     ui.notifications = notes
+    resubscribe()
+    useUsage().refresh()
+    useSettings().load()
+    return true
+  }
+
+  function resubscribe() {
+    const tasks = useTasks()
+    const ui = useUi()
     unsubscribe?.()
     unsubscribe = subscribe('/events', {
-      task: (t: Task) => tasks.upsert(t),
+      task: (t: Task) => {
+        tasks.upsert(t)
+        if (t.status === 'completed' || t.status === 'failed') useUsage().refreshSoon()
+      },
       notification: (n: NotificationItem) => {
         ui.notifications.unshift(n)
         if (n.kind === 'approval') ui.toast(n.body, 'info')
       },
     })
-    return true
   }
 
-  return { online, checked, health, connect }
+  return { online, checked, health, connect, resubscribe }
 })

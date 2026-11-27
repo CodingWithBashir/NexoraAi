@@ -18,6 +18,36 @@ export interface TaskEvent {
   status: 'done' | 'active' | 'failed'
   /** Raw tool output (terminal text, file content…) when produced by the backend runtime. */
   output?: string
+  /** Task-relative path of a browser screenshot. */
+  image?: string
+  /** Page the browser was on. */
+  url?: string
+}
+
+/** A file attached to a message or task. `id` is set once uploaded to the backend. */
+export interface Attachment {
+  id?: string
+  name: string
+  type: string
+  size: string
+}
+
+/** Steering instructions, follow-ups and agent replies inside a task. */
+export interface TaskMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  time: string
+  kind: 'instruction' | 'followup' | 'summary'
+  attachments?: Attachment[]
+  /** Number of task events when the message was posted. */
+  at?: number
+}
+
+export interface Usage {
+  inputTokens: number
+  outputTokens: number
+  cost: number
 }
 
 export interface ApprovalRequest {
@@ -44,6 +74,13 @@ export interface Task {
   error?: { message: string; detail: string }
   result?: { summary: string; artifacts: { name: string; type: string; size: string }[] }
   live?: boolean
+  kind?: 'task' | 'research' | 'automation'
+  thread?: TaskMessage[]
+  attachments?: Attachment[]
+  sources?: Citation[]
+  usage?: Usage
+  shareToken?: string
+  automationId?: string
 }
 
 export interface Citation {
@@ -63,7 +100,7 @@ export interface ChatMessage {
   createdAt: string
   thoughtFor?: number
   tools?: { kind: ToolKind; label: string }[]
-  attachments?: { name: string; type: string; size: string }[]
+  attachments?: Attachment[]
   streaming?: boolean
   feedback?: 'up' | 'down'
 }

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Telescope, Code2, ChartNoAxesColumn, Globe, FileText, ArrowRight, TriangleAlert, Cpu, HardDrive, Boxes, ChevronRight } from 'lucide-vue-next'
-import PromptComposer from '@/components/agent/PromptComposer.vue'
+import PromptComposer, { type ComposerPayload } from '@/components/agent/PromptComposer.vue'
 import NxStatus from '@/components/ui/NxStatus.vue'
 import NxProgress from '@/components/ui/NxProgress.vue'
 import FileIcon from '@/components/ui/FileIcon.vue'
@@ -11,6 +11,10 @@ import { useChat } from '@/stores/chat'
 import { useSettings } from '@/stores/settings'
 import { useUi } from '@/stores/ui'
 import { activityLogs, files } from '@/data/mock'
+import { useRemote } from '@/composables/remote'
+import { useAuth } from '@/stores/auth'
+import type { UsageSummary } from '@/stores/usage'
+import type { FileItem } from '@/types'
 
 const tasks = useTasks()
 const chat = useChat()
@@ -34,17 +38,47 @@ const activeTasks = computed(() => tasks.items.filter((t) => ['running', 'planni
 const approvals = computed(() => tasks.items.filter((t) => t.status === 'awaiting_approval'))
 const pct = (t: (typeof tasks.items)[number]) => (t.steps.filter((s) => s.status === 'done').length / Math.max(1, t.steps.length)) * 100
 const currentStep = (t: (typeof tasks.items)[number]) => t.steps.find((s) => s.status === 'active')?.title ?? 'Planning…'
-const recentFiles = files.filter((f) => f.type !== 'folder').slice(0, 4)
+interface Dash {
+  usage: UsageSummary
+  storageBytes: number
+  sandboxes: { running: number; waiting: number; mode: string }
+  activity: typeof activityLogs
+  recentFiles: (FileItem & { stored?: boolean })[]
+}
+const demo: Dash = {
+  usage: { month: '', spendUsd: 0, tokens: 1_240_000, budget: {}, tasks: [] },
+  storageBytes: 4.2e9,
+  sandboxes: { running: 2, waiting: 1, mode: 'local' },
+  activity: activityLogs,
+  recentFiles: files.filter((f) => f.type !== 'folder').slice(0, 4),
+}
+const { data: dash, live } = useRemote<Dash>('/dashboard', demo)
+const recentFiles = computed(() => dash.value.recentFiles)
+const human = (n: number) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : n >= 1e3 ? Math.round(n / 1e3) + ' KB' : n + ' B')
+const tok = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n))
+const spend = computed(() => {
+  const u = dash.value.usage
+  if (!live.value) return { label: '1.24M / 2M', pct: 62, title: 'Tokens this month' }
+  const b = u.budget?.monthlyUsd
+  if (b) return { label: `$${u.spendUsd.toFixed(2)} / $${b}`, pct: Math.min(100, (u.spendUsd / b) * 100), title: 'Spend this month' }
+  return { label: `${tok(u.tokens)} · $${u.spendUsd.toFixed(u.spendUsd < 1 ? 3 : 2)}`, pct: 0, title: 'Tokens this month' }
+})
+const STORAGE_SOFT_LIMIT = 20e9
+const auth = useAuth()
+const firstName = computed(() => {
+  const n = auth.displayName.split(/\s+/)[0]
+  return n.charAt(0).toUpperCase() + n.slice(1)
+})
 
-async function submit(p: { text: string; model: string; agent: boolean }) {
+async function submit(p: ComposerPayload) {
   try {
-    if (p.agent) {
-      const t = await tasks.create(p.text, p.model)
+    if (p.agent || p.mode === 'research') {
+      const t = await tasks.create(p.text, p.model, p.attachments, p.mode)
       router.push(`/tasks/${t.id}`)
     } else {
       const c = await chat.create(useSettings().modelName(p.model))
       router.push(`/chat/${c.id}`)
-      chat.send(c.id, p.text, [], p.model)
+      chat.send(c.id, p.text, p.attachments, p.model)
     }
   } catch (e) {
     useUi().toast(e instanceof Error ? e.message : String(e), 'error')
@@ -60,7 +94,7 @@ onMounted(() => {
     <div class="page-body">
       <div class="dash page-pad">
         <section class="hero">
-          <h1>{{ greeting }}, Bashir</h1>
+          <h1>{{ greeting }}, {{ firstName }}</h1>
           <p class="muted">What should Nexora work on? Agent mode runs tasks autonomously in a secure sandbox.</p>
           <PromptComposer ref="composer" v-model:text="prompt" size="lg" placeholder="Give Nexora a task to work on…" @submit="submit" />
           <div class="caps">
@@ -101,16 +135,18 @@ onMounted(() => {
             <header class="card-header"><span class="card-title">System</span><span class="spacer" /><RouterLink to="/settings/diagnostics" class="btn btn-ghost btn-sm">Diagnostics</RouterLink></header>
             <div class="card-body sys">
               <div class="meter">
-                <div class="row"><Cpu class="mi" /><span>Tokens this month</span><span class="spacer" /><span class="tabular">1.24M / 2M</span></div>
-                <NxProgress :value="62" tone="gradient" />
+                <div class="row"><Cpu class="mi" /><span>{{ spend.title }}</span><span class="spacer" /><span class="tabular">{{ spend.label }}</span></div>
+                <NxProgress :value="spend.pct" :tone="spend.pct > 90 ? 'danger' : 'gradient'" />
               </div>
               <div class="meter">
-                <div class="row"><HardDrive class="mi" /><span>Storage</span><span class="spacer" /><span class="tabular">4.2 / 20 GB</span></div>
-                <NxProgress :value="21" />
+                <div class="row"><HardDrive class="mi" /><span>Storage</span><span class="spacer" /><span class="tabular">{{ live ? human(dash.storageBytes) : '4.2 / 20 GB' }}</span></div>
+                <NxProgress :value="(dash.storageBytes / STORAGE_SOFT_LIMIT) * 100" />
               </div>
               <div class="meter">
-                <div class="row"><Boxes class="mi" /><span>Sandboxes</span><span class="spacer" /><span class="tabular">2 running · 1 queued</span></div>
-                <div class="sandboxes"><span class="sb on" /><span class="sb on" /><span class="sb q" /><span class="sb" /><span class="sb" /></div>
+                <div class="row"><Boxes class="mi" /><span>Sandboxes</span><span class="spacer" /><span class="tabular">{{ dash.sandboxes.running }} running · {{ dash.sandboxes.waiting }} waiting</span></div>
+                <div class="sandboxes" :title="live ? (dash.sandboxes.mode === 'docker' ? 'Docker containers' : 'Local subprocesses') : ''">
+                  <span v-for="i in 5" :key="i" class="sb" :class="{ on: i <= dash.sandboxes.running, q: i > dash.sandboxes.running && i <= dash.sandboxes.running + dash.sandboxes.waiting }" />
+                </div>
               </div>
             </div>
           </section>
@@ -118,7 +154,8 @@ onMounted(() => {
           <section class="card span-2">
             <header class="card-header"><span class="card-title">Recent activity</span><span class="spacer" /><RouterLink to="/settings/activity" class="btn btn-ghost btn-sm">Logs<ChevronRight /></RouterLink></header>
             <ol class="activity">
-              <li v-for="a in activityLogs.slice(0, 6)" :key="a.id" :class="a.level">
+              <li v-if="!dash.activity.length" class="faint">Nothing yet.</li>
+              <li v-for="a in dash.activity.slice(0, 6)" :key="a.id" :class="a.level">
                 <span class="a-dot" />
                 <span class="faint tabular a-time">{{ a.time.split('.')[0] }}</span>
                 <span class="truncate grow">{{ a.message }}</span>
@@ -130,6 +167,7 @@ onMounted(() => {
           <section class="card">
             <header class="card-header"><span class="card-title">Recent files</span><span class="spacer" /><RouterLink to="/files" class="btn btn-ghost btn-sm">Files<ChevronRight /></RouterLink></header>
             <div class="rf">
+              <span v-if="!recentFiles.length" class="faint" style="padding: 8px 16px; font-size: 13px">Task outputs and uploads show up here.</span>
               <RouterLink v-for="f in recentFiles" :key="f.id" :to="{ path: '/files', query: { f: f.id } }" class="rf-row">
                 <FileIcon :type="f.type" />
                 <span class="grow truncate">{{ f.name }}</span>

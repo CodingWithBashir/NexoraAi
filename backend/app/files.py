@@ -71,11 +71,36 @@ def save_upload(filename: str, data: bytes, owner: str | None) -> FileItem:
     )
 
 
+def can_access(file_id: str, user: str | None) -> bool:
+    """Uploads must belong to the user, task outputs to one of the user's tasks, project files to their project.
+
+    Single-user mode (``user is None``) can access everything.
+    """
+    from .store import store  # noqa: PLC0415 — avoid an import cycle
+
+    if user is None:
+        return True
+    if file_id.startswith("project:"):
+        pid = file_id[len("project:") :].split("/", 1)[0]
+        p = next((p for p in store.projects if p.get("id") == pid), None)
+        return bool(p and store.owned(p, user))
+    if file_id.startswith("upload:"):
+        f = next((f for f in store.files if f.id == file_id), None)
+        return bool(f and store.owned(f, user))
+    t = store.task(file_id.split(":", 1)[0])
+    return bool(t and t.owner == user)
+
+
+def allowed_attachments(attachments: list[Attachment] | None, user: str | None) -> list[Attachment]:
+    """Drop attachments the user may not read (ids are client-supplied)."""
+    return [a for a in attachments or [] if not a.id or can_access(a.id, user)]
+
+
 def copy_attachments(attachments: list[Attachment], workdir: Path) -> list[str]:
-    """Copy uploaded attachments into ``workdir/uploads/`` so tools can read them. Returns relative paths."""
+    """Copy attached files (uploads or other task outputs) into ``workdir/uploads/`` so tools can read them. Returns relative paths."""
     out: list[str] = []
     for a in attachments:
-        if not a.id or not a.id.startswith("upload:"):
+        if not a.id or ":" not in a.id:
             continue
         try:
             src = resolve(a.id)

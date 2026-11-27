@@ -1,23 +1,59 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { Globe, SquareTerminal, FilePen, FolderOpen, ArrowLeft, ArrowRight, RotateCw, Lock, SkipBack, SkipForward, Play, Pause, Maximize2, Hand, X } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { Globe, SquareTerminal, FilePen, FolderOpen, ArrowLeft, ArrowRight, RotateCw, Lock, SkipBack, SkipForward, Play, Pause, Maximize2, Minimize2, Hand, X, ExternalLink } from 'lucide-vue-next'
 import type { Task } from '@/types'
 import MockWebPage from './MockWebPage.vue'
 import FileIcon from '@/components/ui/FileIcon.vue'
 import { highlight } from '@/composables/markdown'
+import { taskFileUrl } from '@/api/client'
 
-const props = defineProps<{ task: Task; selectedEvent?: string }>()
-const emit = defineEmits<{ close: [] }>()
+const props = defineProps<{ task: Task; selectedEvent?: string; fileUrl?: (path: string) => string; readonly?: boolean; hideClose?: boolean }>()
+const router = useRouter()
+const urlFor = (path: string) => (props.fileUrl ? props.fileUrl(path) : taskFileUrl(props.task.id, path))
+const emit = defineEmits<{ close: []; select: [id: string | undefined] }>()
 
 type Tab = 'browser' | 'terminal' | 'editor' | 'files'
 const tab = ref<Tab>('browser')
-const playing = ref(true)
+const playing = ref(false)
+const expanded = ref(false)
 
 const evIndex = computed(() => {
   const i = props.task.events.findIndex((e) => e.id === props.selectedEvent)
   return i < 0 ? props.task.events.length - 1 : i
 })
 const ev = computed(() => props.task.events[evIndex.value])
+
+/* Replay: step through the recorded events (selection is owned by the parent). */
+function stepTo(i: number) {
+  const n = props.task.events.length
+  if (!n) return
+  const j = Math.max(0, Math.min(n - 1, i))
+  emit('select', j === n - 1 && props.task.live ? undefined : props.task.events[j].id)
+}
+let playTimer: number | undefined
+function togglePlay() {
+  if (playing.value) return stopPlay()
+  if (evIndex.value >= props.task.events.length - 1) stepTo(0)
+  playing.value = true
+  playTimer = window.setInterval(() => {
+    if (evIndex.value >= props.task.events.length - 1) return stopPlay()
+    stepTo(evIndex.value + 1)
+  }, 1100)
+}
+function stopPlay() {
+  playing.value = false
+  window.clearInterval(playTimer)
+}
+function seek(e: MouseEvent) {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  stepTo(Math.round(((e.clientX - r.left) / r.width) * props.task.events.length) - 1)
+}
+onBeforeUnmount(stopPlay)
+function takeOver() {
+  const u = liveShot.value?.url
+  router.push(u ? { path: '/browser', query: { url: u } } : '/browser')
+}
 const isLive = computed(() => props.task.live && evIndex.value === props.task.events.length - 1 && props.task.status === 'running')
 
 const kindToTab: Record<string, Tab> = { browser: 'browser', search: 'browser', terminal: 'terminal', python: 'terminal', editor: 'editor', file: 'files', email: 'editor', think: 'editor', http: 'terminal' }
@@ -35,7 +71,24 @@ const tabs = [
   { id: 'files' as Tab, label: 'Files', icon: FolderOpen },
 ]
 const status = computed(() => (ev.value ? `Nexora is using ${tabs.find((t) => t.id === tab.value)?.label}` : 'Idle'))
-const url = computed(() => (ev.value?.detail?.startsWith('http') ? ev.value.detail : 'https://deskly.io/pricing'))
+/** Latest real browser screenshot / search result at or before the selected event (backend tasks). */
+const liveShot = computed(() => {
+  for (let i = evIndex.value; i >= 0; i--) {
+    const e = props.task.events[i]
+    if (e.image) return { src: urlFor(e.image), url: e.url ?? e.detail ?? '' }
+  }
+  return null
+})
+const liveSearch = computed(() => {
+  const e = ev.value
+  if (!e || e.kind !== 'search' || e.output === undefined) return null
+  return e.output
+    .split('\n\n')
+    .map((b) => b.split('\n'))
+    .filter((l) => l.length >= 2 && l[1].startsWith('http'))
+    .map((l) => ({ title: l[0].replace(/^\[\d+\]\s*/, ''), url: l[1], snippet: l.slice(2).join(' ') }))
+})
+const url = computed(() => liveShot.value?.url || (ev.value?.detail?.startsWith('http') ? ev.value.detail : 'https://deskly.io/pricing'))
 const site = computed(() => (ev.value?.kind === 'search' ? 'search' : 'pricing'))
 
 const code = `import json
@@ -111,15 +164,15 @@ const sandboxFiles = [
 </script>
 
 <template>
-  <section class="computer">
+  <section class="computer" :class="{ expanded }">
     <header class="cp-head">
       <div class="grow">
         <div class="cp-title">Nexora Computer</div>
         <div class="cp-status muted"><span class="dot" :class="isLive ? 'dot-live' : ''" :style="!isLive ? 'color: var(--text-faint)' : ''" />{{ status }}<template v-if="ev?.detail"> · <code class="truncate">{{ ev.detail }}</code></template></div>
       </div>
-      <button class="icon-btn" title="Take over control" aria-label="Take over"><Hand /></button>
-      <button class="icon-btn" title="Expand" aria-label="Expand"><Maximize2 /></button>
-      <button class="icon-btn close-btn" title="Close" aria-label="Close" @click="emit('close')"><X /></button>
+      <button v-if="!readonly" class="icon-btn" title="Open this page in your own browser session" aria-label="Take over" @click="takeOver"><Hand /></button>
+      <button class="icon-btn hide-sm" :title="expanded ? 'Exit full screen' : 'Full screen'" :aria-label="expanded ? 'Exit full screen' : 'Full screen'" @click="expanded = !expanded"><Minimize2 v-if="expanded" /><Maximize2 v-else /></button>
+      <button v-if="!hideClose" class="icon-btn close-btn" title="Close" aria-label="Close" @click="emit('close')"><X /></button>
     </header>
 
     <div class="cp-tabs">
@@ -133,7 +186,18 @@ const sandboxFiles = [
           <ArrowLeft /><ArrowRight /><RotateCw />
           <div class="b-url"><Lock /><span class="truncate">{{ url }}</span></div>
         </div>
-        <div class="b-view"><MockWebPage :site="site" /></div>
+        <div v-if="isBackend && liveSearch && (ev?.kind === 'search')" class="b-view serp">
+          <div class="serp-q faint">Results for “{{ ev?.detail }}”</div>
+          <a v-for="r in liveSearch" :key="r.url" class="serp-r" :href="r.url" target="_blank" rel="noopener noreferrer">
+            <span class="serp-u truncate">{{ r.url }}</span>
+            <span class="serp-t">{{ r.title }}</span>
+            <span class="serp-s muted">{{ r.snippet }}</span>
+          </a>
+          <div v-if="!liveSearch.length" class="faint serp-empty">{{ ev?.output }}</div>
+        </div>
+        <div v-else-if="isBackend && liveShot" class="b-view shot"><img :src="liveShot.src" :alt="`Screenshot of ${liveShot.url}`" /></div>
+        <div v-else-if="isBackend" class="b-view b-idle faint"><Globe />No page opened yet in this task</div>
+        <div v-else class="b-view"><MockWebPage :site="site" /></div>
       </div>
 
       <!-- Terminal -->
@@ -157,15 +221,18 @@ const sandboxFiles = [
       <div v-else class="fl">
         <div class="section-label" style="padding: 12px 14px 6px">~/task</div>
         <div v-if="isBackend && !liveFiles.length" class="fl-row faint">No files yet</div>
-        <div v-for="f in isBackend ? liveFiles : sandboxFiles" :key="f.name" class="fl-row"><FileIcon :type="f.type" :size="15" /><span>{{ f.name }}</span></div>
+        <template v-if="isBackend">
+          <a v-for="f in liveFiles" :key="f.name" class="fl-row fl-link" :href="urlFor(f.name)" target="_blank" rel="noopener"><FileIcon :type="f.type" :size="15" /><span class="grow truncate">{{ f.name }}</span><ExternalLink class="fl-ext" /></a>
+        </template>
+        <div v-for="f in sandboxFiles" v-else :key="f.name" class="fl-row"><FileIcon :type="f.type" :size="15" /><span>{{ f.name }}</span></div>
       </div>
     </div>
 
     <footer class="replay">
-      <button class="icon-btn icon-btn-sm" aria-label="Previous step"><SkipBack /></button>
-      <button class="icon-btn icon-btn-sm" :aria-label="playing ? 'Pause' : 'Play'" @click="playing = !playing"><Pause v-if="playing" /><Play v-else /></button>
-      <button class="icon-btn icon-btn-sm" aria-label="Next step"><SkipForward /></button>
-      <div class="track">
+      <button class="icon-btn icon-btn-sm" aria-label="Previous step" :disabled="evIndex <= 0" @click="(stopPlay(), stepTo(evIndex - 1))"><SkipBack /></button>
+      <button class="icon-btn icon-btn-sm" :aria-label="playing ? 'Pause replay' : 'Play replay'" :disabled="task.events.length < 2" @click="togglePlay"><Pause v-if="playing" /><Play v-else /></button>
+      <button class="icon-btn icon-btn-sm" aria-label="Next step" :disabled="evIndex >= task.events.length - 1" @click="(stopPlay(), stepTo(evIndex + 1))"><SkipForward /></button>
+      <div class="track" role="slider" :aria-valuemin="1" :aria-valuemax="task.events.length" :aria-valuenow="evIndex + 1" aria-label="Replay position" @click="seek">
         <div class="fill" :style="{ width: ((evIndex + 1) / Math.max(1, task.events.length)) * 100 + '%' }" />
         <span v-for="(e, i) in task.events" :key="e.id" class="tick" :style="{ left: ((i + 1) / task.events.length) * 100 + '%' }" />
       </div>
@@ -177,6 +244,33 @@ const sandboxFiles = [
 </template>
 
 <style scoped>
+.computer.expanded {
+  position: fixed;
+  inset: 12px;
+  z-index: var(--z-modal);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+  border: 1px solid var(--border);
+}
+.track {
+  cursor: pointer;
+}
+.fl-link {
+  text-decoration: none;
+  color: inherit;
+}
+.fl-link:hover {
+  background: var(--bg-hover);
+}
+.fl-ext {
+  width: 13px;
+  height: 13px;
+  opacity: 0;
+  color: var(--text-faint);
+}
+.fl-link:hover .fl-ext {
+  opacity: 1;
+}
 .computer {
   display: flex;
   flex-direction: column;
@@ -292,6 +386,56 @@ const sandboxFiles = [
 .b-view {
   flex: 1;
   overflow: auto;
+}
+.b-view.shot {
+  background: #fff;
+}
+.b-view.shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.b-idle {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+}
+.b-idle svg {
+  width: 22px;
+  height: 22px;
+}
+.serp {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.serp-q {
+  font-size: var(--text-xs);
+}
+.serp-r {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-decoration: none;
+  color: inherit;
+}
+.serp-u {
+  font-size: 11.5px;
+  color: var(--success);
+}
+.serp-t {
+  color: var(--accent-text);
+  font-weight: 500;
+}
+.serp-r:hover .serp-t {
+  text-decoration: underline;
+}
+.serp-s {
+  font-size: var(--text-sm);
+  line-height: 1.45;
 }
 .term {
   height: 100%;

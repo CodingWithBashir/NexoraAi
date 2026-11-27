@@ -102,6 +102,7 @@ class TaskMessage(Model):
     time: str
     kind: Literal["instruction", "followup", "summary"] = "instruction"
     attachments: list[Attachment] | None = None
+    at: int = 0  # number of task events when the message was posted (lets the UI interleave it with the timeline)
 
 
 class Task(Model):

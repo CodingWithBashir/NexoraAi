@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Wrench, Search, Plus, Plug, Globe, Terminal, SquareTerminal, FolderOpen, Mail, Calendar, Sheet, Webhook, ImagePlus, FileText, CreditCard } from 'lucide-vue-next'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -21,7 +21,7 @@ async function refresh() {
   if (!backend.online) return
   ;[tools.value, history.value] = await Promise.all([api.get<ToolInfo[]>('/tools'), api.get<ToolRun[]>('/tool-runs')])
 }
-onMounted(refresh)
+watch(() => backend.online, refresh, { immediate: true })
 /** Permissions are enforced by the backend agent runtime, so persist every change. */
 async function update(t: ToolInfo, patch: Partial<Pick<ToolInfo, 'permission' | 'enabled'>>) {
   Object.assign(t, patch)
