@@ -40,6 +40,8 @@ class TaskEvent(Model):
     time: str
     status: Literal["done", "active", "failed"] = "active"
     output: str | None = None  # tool output (terminal text, file content…) for the Computer panel
+    image: str | None = None  # workspace-relative screenshot (browser tools)
+    url: str | None = None  # page the browser was on
 
 
 class ApprovalRequest(Model):
@@ -66,6 +68,42 @@ class TaskError(Model):
     detail: str = ""
 
 
+class Usage(Model):
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost: float = 0.0  # USD
+
+
+class Source(Model):
+    """A web source the agent read; rendered as a citation card (frontend ``Citation``)."""
+
+    id: int
+    title: str
+    domain: str
+    url: str
+    snippet: str = ""
+    relevance: float = 0.8
+    color: str = "#6e7bff"
+
+
+class Attachment(Model):
+    id: str | None = None  # upload id (``POST /api/uploads``); absent for legacy/demo attachments
+    name: str
+    type: str
+    size: str
+
+
+class TaskMessage(Model):
+    """Conversation inside a task: steering instructions, follow-ups and the agent's replies."""
+
+    id: str
+    role: Literal["user", "assistant"]
+    content: str
+    time: str
+    kind: Literal["instruction", "followup", "summary"] = "instruction"
+    attachments: list[Attachment] | None = None
+
+
 class Task(Model):
     id: str
     title: str
@@ -82,12 +120,26 @@ class Task(Model):
     error: TaskError | None = None
     result: TaskResult | None = None
     live: bool | None = None
+    kind: Literal["task", "research", "automation"] | None = None
+    thread: list[TaskMessage] = Field(default_factory=list)
+    attachments: list[Attachment] | None = None
+    sources: list[Source] | None = None
+    usage: Usage | None = None
+    share_token: str | None = None
+    automation_id: str | None = None
+    owner: str | None = None
 
 
 class TaskCreate(Model):
     prompt: str = Field(min_length=1, max_length=20_000)
     model: str = "nexora-pro"
     tags: list[str] = Field(default_factory=list)
+    attachments: list[Attachment] = Field(default_factory=list)
+
+
+class TaskMessageIn(Model):
+    content: str = Field(min_length=1, max_length=20_000)
+    attachments: list[Attachment] = Field(default_factory=list)
 
 
 class ApprovalDecision(Model):
@@ -98,12 +150,6 @@ class ApprovalDecision(Model):
 class ChatTool(Model):
     kind: ToolKind
     label: str
-
-
-class Attachment(Model):
-    name: str
-    type: str
-    size: str
 
 
 class ChatMessage(Model):
@@ -126,6 +172,7 @@ class Conversation(Model):
     group: Literal["Today", "Yesterday", "Previous 7 days", "Older"] = "Today"
     pinned: bool | None = None
     messages: list[ChatMessage] = Field(default_factory=list)
+    owner: str | None = None
 
 
 class ChatSend(Model):
@@ -166,6 +213,7 @@ class FileItem(Model):
     source: str
     folder: str = ""
     starred: bool | None = None
+    owner: str | None = None
 
 
 class ToolInfo(Model):
@@ -203,6 +251,7 @@ class MemoryFact(Model):
     scope: Literal["Global", "Project"] = "Global"
     enabled: bool = True
     updated: str
+    owner: str | None = None
 
 
 class MemoryFactIn(Model):
@@ -220,6 +269,7 @@ class NotificationItem(Model):
     time: str
     read: bool = False
     to: str | None = None
+    owner: str | None = None
 
 
 class ActivityLog(Model):

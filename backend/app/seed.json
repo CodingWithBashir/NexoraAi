@@ -89,7 +89,50 @@
    "enabled": true,
    "lastRun": "success",
    "runs": 14,
-   "next": "Mon 09:00"
+   "next": "Mon 09:00",
+   "steps": [
+    {
+     "id": "n2",
+     "kind": "agent",
+     "title": "Research competitor pricing",
+     "prompt": "Visit the pricing pages of Deskly, Supportly, HelpHub and Ticketo. Extract every plan, price and seat limit. Compare with last week.",
+     "tools": [
+      "Browser",
+      "Python"
+     ],
+     "approval": false
+    },
+    {
+     "id": "n3",
+     "kind": "agent",
+     "title": "Generate digest (Markdown)",
+     "prompt": "Write a one-page digest with an executive summary first.",
+     "tools": [
+      "Files"
+     ],
+     "approval": false
+    },
+    {
+     "id": "n4",
+     "kind": "condition",
+     "title": "If any price changed > 5%"
+    },
+    {
+     "id": "n5",
+     "kind": "action",
+     "title": "Send email to team",
+     "prompt": "Email the digest to the team.",
+     "approval": true
+    }
+   ],
+   "history": [
+    "success",
+    "success",
+    "success",
+    "success",
+    "success",
+    "success"
+   ]
   },
   {
    "id": "au2",
@@ -98,7 +141,27 @@
    "enabled": true,
    "lastRun": "success",
    "runs": 312,
-   "next": "On event"
+   "next": "On event",
+   "steps": [
+    {
+     "id": "n2",
+     "kind": "agent",
+     "title": "Classify new support emails",
+     "prompt": "Label each email by urgency and topic, and draft replies for the simple ones.",
+     "tools": [
+      "Email"
+     ],
+     "approval": false
+    }
+   ],
+   "history": [
+    "success",
+    "success",
+    "success",
+    "success",
+    "success",
+    "success"
+   ]
   },
   {
    "id": "au3",
@@ -107,7 +170,34 @@
    "enabled": false,
    "lastRun": "failed",
    "runs": 41,
-   "next": "Paused"
+   "next": "Paused",
+   "steps": [
+    {
+     "id": "n2",
+     "kind": "agent",
+     "title": "Collect yesterday's activity",
+     "prompt": "Summarise yesterday's completed tasks and open issues.",
+     "tools": [
+      "Files"
+     ],
+     "approval": false
+    },
+    {
+     "id": "n3",
+     "kind": "action",
+     "title": "Post standup notes",
+     "prompt": "Write standup.md with Done / Doing / Blocked.",
+     "approval": false
+    }
+   ],
+   "history": [
+    "success",
+    "success",
+    "success",
+    "success",
+    "success",
+    "success"
+   ]
   },
   {
    "id": "au4",
@@ -116,7 +206,28 @@
    "enabled": true,
    "lastRun": "success",
    "runs": 27,
-   "next": "On event"
+   "next": "On event",
+   "steps": [
+    {
+     "id": "n2",
+     "kind": "agent",
+     "title": "Extract invoice fields",
+     "prompt": "Read the new invoice and extract vendor, date, total and VAT into invoices.csv.",
+     "tools": [
+      "Files",
+      "Python"
+     ],
+     "approval": false
+    }
+   ],
+   "history": [
+    "success",
+    "success",
+    "success",
+    "success",
+    "success",
+    "success"
+   ]
   }
  ],
  "citations": [

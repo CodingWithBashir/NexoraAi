@@ -28,6 +28,9 @@ class ToolResult:
     artifacts: list[str] = field(default_factory=list)  # workspace-relative paths created/changed
     ok: bool = True
     preview: str | None = None  # UI-only content for the Computer panel (e.g. the file just written)
+    image: str | None = None  # workspace-relative screenshot shown in the Browser tab
+    url: str | None = None  # current page URL (browser tools)
+    sources: list[dict[str, Any]] = field(default_factory=list)  # web sources read (title, url, snippet) → citations
 
 
 @dataclass
@@ -42,6 +45,8 @@ class Tool:
     always_ask: bool = False  # e.g. external communication — approval regardless of directory setting
     risk: str = "low"
     summarize: Callable[[dict[str, Any]], str] | None = None  # args -> chip detail
+    # Extra per-call policy, e.g. site permissions for the browser: returns "ask", "blocked" or None.
+    policy: Callable[[dict[str, Any]], str | None] | None = None
 
     def schema(self) -> dict[str, Any]:
         params = {**self.parameters}

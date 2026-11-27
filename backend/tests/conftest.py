@@ -7,6 +7,8 @@ os.environ.setdefault("NEXORA_WORKSPACE", os.path.join(_tmp, "workspace"))
 os.environ["NEXORA_STATE_FILE"] = ""
 os.environ["NEXORA_DEMO_DELAY"] = "0"
 os.environ.pop("NEXORA_LLM_BASE_URL", None)
+os.environ["NEXORA_SCHEDULER"] = "off"
+os.environ.setdefault("NEXORA_HTTP_TIMEOUT", "3")  # web tools fail fast in offline CI
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402
@@ -19,6 +21,7 @@ from app.store import store  # noqa: E402
 @pytest.fixture(autouse=True)
 def fresh_store():
     store.load()
+    store.preferences.pop("llm", None)
     yield
 
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import settings
+from .persistence import StateBackend, make_backend
 from .schemas import (
     ActivityLog,
     Conversation,
@@ -33,20 +34,18 @@ def now_hms() -> str:
 
 
 class Store:
-    def __init__(self, state_file: str | None = None) -> None:
+    def __init__(self, state_file: str | None = None, backend: StateBackend | None = None) -> None:
         self._lock = threading.RLock()
-        self._state_file = Path(state_file) if state_file else None
+        self._backend: StateBackend | None = backend or (make_backend("", state_file) if state_file else None)
         self._seq: dict[str, int] = {}
         self.load()
 
     # ------------------------------------------------------------------ load/save
     def load(self) -> None:
         raw: dict[str, Any] = json.loads(SEED.read_text())
-        if self._state_file and self._state_file.exists():
-            try:
-                raw.update(json.loads(self._state_file.read_text()))
-            except (OSError, json.JSONDecodeError):
-                pass  # corrupt snapshot: fall back to seed
+        saved = self._backend.read() if self._backend else None
+        if saved:
+            raw.update(saved)
         self.models = [ModelInfo.model_validate(m) for m in raw["models"]]
         self.tasks = [Task.model_validate(t) for t in raw["tasks"]]
         self.conversations = [Conversation.model_validate(c) for c in raw["conversations"]]
@@ -60,13 +59,14 @@ class Store:
         self.citations: list[dict] = raw["citations"]
         self.research_report: str = raw["researchReport"]
         self.research_history: list[dict] = raw["researchHistory"]
-        self.knowledge_sources: list[dict] = raw["knowledgeSources"]
+        # Only real (indexed) sources: the seed's sample sources have no content the agent could search.
+        self.knowledge_sources: list[dict] = (saved or {}).get("knowledgeSources", [])
         self.automations: list[dict] = raw["automations"]
         self.projects: list[dict] = raw["projects"]
         self.preferences: dict[str, Any] = raw.get("preferences", {"defaultModel": "nexora-pro"})
 
     def save(self) -> None:
-        if not self._state_file:
+        if not self._backend:
             return
         with self._lock:
             data = {
@@ -81,12 +81,10 @@ class Store:
                 "activityLogs": [a.dump() for a in self.logs],
                 "automations": self.automations,
                 "knowledgeSources": self.knowledge_sources,
+                "projects": self.projects,
                 "preferences": self.preferences,
             }
-            self._state_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._state_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=1))
-            tmp.replace(self._state_file)
+            self._backend.write(data)
 
     # ------------------------------------------------------------------ helpers
     def next_id(self, prefix: str) -> str:
@@ -113,6 +111,15 @@ class Store:
         m = next((m for m in self.models if m.id == model_id), None)
         return m.name if m else model_id
 
+    # ------------------------------------------------------------------ multi-user scoping
+    @staticmethod
+    def visible(items: list, user: str | None) -> list:
+        """Single-user mode (``user is None``) sees everything; signed-in users see only their own records."""
+        return items if user is None else [i for i in items if getattr(i, "owner", None) == user]
+
+    def owned(self, item: Any, user: str | None) -> bool:
+        return user is None or getattr(item, "owner", None) == user
+
     def log(self, level: str, source: str, message: str, actor: str = "system") -> ActivityLog:
         entry = ActivityLog(id=self.next_id("l"), time=datetime.now().strftime("%H:%M:%S.%f")[:-3], level=level, source=source, message=message, actor=actor)  # type: ignore[arg-type]
         with self._lock:
@@ -121,4 +128,4 @@ class Store:
         return entry
 
 
-store = Store(settings.state_file or None)
+store = Store(backend=make_backend(settings.database_url, settings.state_file))

@@ -49,8 +49,25 @@ async def _list_files(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 
 # --------------------------------------------------------------------------- code
+def docker_wrap(cmd: list[str], workdir: str) -> list[str]:
+    """Run ``cmd`` in a throwaway container: no network (by default), capped memory/CPU/PIDs, only the task folder mounted."""
+    return [
+        "docker", "run", "--rm", "-i",
+        "--network", settings.docker_network,
+        "--memory", "512m", "--cpus", "1", "--pids-limit", "256",
+        "--read-only", "--tmpfs", "/tmp:rw,size=64m",
+        "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+        "--user", f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "1000:1000",
+        "-e", "HOME=/workspace", "-e", "PYTHONIOENCODING=utf-8", "-e", "MPLBACKEND=Agg",
+        "-v", f"{workdir}:/workspace:rw", "-w", "/workspace",
+        settings.docker_image, *cmd,
+    ]  # fmt: skip
+
+
 async def _exec(cmd: list[str], ctx: ToolContext, limit: float, stdin: bytes | None = None) -> tuple[int, str]:
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(ctx.workdir), "PYTHONIOENCODING": "utf-8", "MPLBACKEND": "Agg"}
+    if settings.sandbox == "docker":
+        cmd = docker_wrap(["python" if c == sys.executable else c for c in cmd], str(ctx.workdir.resolve()))
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=ctx.workdir,
@@ -124,8 +141,9 @@ async def _fetch_page(args: dict[str, Any], ctx: ToolContext) -> ToolResult:  # 
     ctype = r.headers.get("content-type", "")
     if "html" in ctype:
         title, text = html_to_text(r.text)
-        return ToolResult(output=clip(f"# {title}\nURL: {r.url}\n\n{text}", 15_000), detail=str(r.url))
-    return ToolResult(output=clip(r.text, 15_000), detail=str(r.url))
+        src = {"title": title or str(r.url), "url": str(r.url), "snippet": " ".join(text.split())[:240]}
+        return ToolResult(output=clip(f"# {title}\nURL: {r.url}\n\n{text}", 15_000), detail=str(r.url), sources=[src])
+    return ToolResult(output=clip(r.text, 15_000), detail=str(r.url), sources=[{"title": str(r.url), "url": str(r.url), "snippet": r.text[:240]}])
 
 
 async def _http_request(args: dict[str, Any], ctx: ToolContext) -> ToolResult:  # noqa: ARG001
@@ -140,17 +158,147 @@ async def _http_request(args: dict[str, Any], ctx: ToolContext) -> ToolResult:  
     return ToolResult(output=f"HTTP {r.status_code}\n{body}", detail=f"{method} {url}", ok=r.status_code < 400)
 
 
+def parse_ddg(raw: str, limit: int = 8) -> list[dict[str, str]]:
+    """Results from DuckDuckGo's no-JS HTML page."""
+    from urllib.parse import parse_qs, unquote, urlparse  # noqa: PLC0415
+
+    out: list[dict[str, str]] = []
+    blocks = re.split(r'<div[^>]+class="[^"]*\bresult\b', raw)[1:]
+    for blk in blocks:
+        m = re.search(r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S)
+        if not m:
+            continue
+        href = html.unescape(m.group(1))
+        if "duckduckgo.com/l/" in href:
+            q = parse_qs(urlparse(href if href.startswith("http") else "https:" + href).query)
+            href = unquote(q.get("uddg", [href])[0])
+        if "duckduckgo.com/y.js" in href or not href.startswith("http"):
+            continue  # ads / internal links
+        sn = re.search(r'class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|td)>', blk, re.S)
+        clean = lambda t: html.unescape(re.sub(r"<[^>]+>", "", t)).strip()  # noqa: E731
+        out.append({"title": clean(m.group(2)), "url": href, "snippet": clean(sn.group(1)) if sn else ""})
+        if len(out) >= limit:
+            break
+    return out
+
+
 async def _web_search(args: dict[str, Any], ctx: ToolContext) -> ToolResult:  # noqa: ARG001
+    query = str(args.get("query", "")).strip()
+    if not query:
+        raise ToolError("Empty query")
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) NexoraAgent/0.2"}
+    async with httpx.AsyncClient(timeout=settings.http_timeout, headers=headers, follow_redirects=True) as c:
+        try:
+            if settings.search_url:
+                r = await c.get(f"{settings.search_url}/search", params={"q": query, "format": "json"})
+                r.raise_for_status()
+                results = [{"title": x.get("title", ""), "url": x.get("url", ""), "snippet": x.get("content", "")} for x in r.json().get("results", [])[:8]]
+            else:
+                r = await c.post("https://html.duckduckgo.com/html/", data={"q": query})
+                r.raise_for_status()
+                results = parse_ddg(r.text)
+        except httpx.HTTPError as e:
+            raise ToolError(
+                f"Search failed ({type(e).__name__}). Set NEXORA_SEARCH_URL to a SearXNG instance, or use fetch_page/browser_open with a known URL."
+            ) from e
+    if not results:
+        return ToolResult(output="No results", detail=query)
+    lines = [f"[{i + 1}] {x['title']}\n{x['url']}\n{x['snippet']}" for i, x in enumerate(results)]
+    return ToolResult(output="\n\n".join(lines), detail=query, sources=results)
+
+
+# --------------------------------------------------------------------------- browser
+async def _browser_result(snap: Any, ctx: ToolContext, detail: str) -> ToolResult:
+    shots = ctx.workdir / "_browser"
+    shots.mkdir(exist_ok=True)
+    name = f"_browser/shot-{len(list(shots.glob('shot-*.jpg'))) + 1:03d}.jpg"
+    (ctx.workdir / name).write_bytes(snap.png)
+    src = [{"title": snap.title or snap.url, "url": snap.url, "snippet": " ".join(snap.text.split())[:240]}] if snap.url.startswith("http") else []
+    return ToolResult(output=snap.describe(), detail=detail, image=name, url=snap.url, sources=src)
+
+
+async def _browser_call(ctx: ToolContext, action: str, **kw: Any) -> Any:
+    from ..browser import BrowserError, BrowserUnavailable, get_browser  # noqa: PLC0415
+
+    b = get_browser()
+    try:
+        return await getattr(b, action)(ctx.task_id, **kw)
+    except BrowserUnavailable as e:
+        raise ToolError(f"Interactive browser unavailable: {e}. Use fetch_page instead.") from e
+    except BrowserError as e:
+        raise ToolError(str(e)) from e
+
+
+async def _browser_open(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    url = str(args.get("url", "")).strip()
+    from ..browser import BrowserUnavailable, get_browser  # noqa: PLC0415
+
+    if not get_browser().enabled:  # graceful fallback: plain fetch, no screenshot
+        res = await _fetch_page({"url": url}, ctx)
+        res.output = f"(Interactive browser unavailable: {get_browser().unavailable_reason}. Fetched the page as text instead.)\n\n{res.output}"
+        return res
+    try:
+        snap = await _browser_call(ctx, "open", url=url)
+    except ToolError as e:
+        if isinstance(e.__cause__, BrowserUnavailable):
+            res = await _fetch_page({"url": url}, ctx)
+            res.output = f"(Interactive browser unavailable. Fetched the page as text instead.)\n\n{res.output}"
+            return res
+        raise
+    return await _browser_result(snap, ctx, snap.url)
+
+
+async def _browser_click(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    idx = args.get("element")
+    snap = await _browser_call(ctx, "click", index=int(idx) if idx is not None else None)
+    return await _browser_result(snap, ctx, f"element {idx}")
+
+
+async def _browser_type(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    idx = args.get("element")
+    text = str(args.get("text", ""))
+    snap = await _browser_call(ctx, "type", text=text, index=int(idx) if idx is not None else None, submit=bool(args.get("submit")))
+    return await _browser_result(snap, ctx, f"“{text[:40]}”")
+
+
+async def _browser_scroll(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    direction = str(args.get("direction", "down"))
+    snap = await _browser_call(ctx, "scroll", direction=direction)
+    return await _browser_result(snap, ctx, direction)
+
+
+def _site_policy(args: dict[str, Any]) -> str | None:
+    from ..browser import site_access  # noqa: PLC0415
+
+    url = str(args.get("url", ""))
+    access = site_access(url if "://" in url else "https://" + url)
+    return {"block": "blocked", "ask": "ask"}.get(access)
+
+
+# --------------------------------------------------------------------------- documents & knowledge
+async def _read_document(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    from ..documents import DocumentError, extract_text  # noqa: PLC0415
+
+    path = safe_path(ctx.workdir, str(args.get("path", "")))
+    if not path.is_file():
+        raise ToolError(f"No such file: {args.get('path')}")
+    try:
+        text = await asyncio.to_thread(extract_text, path, 60_000)
+    except DocumentError as e:
+        raise ToolError(str(e)) from e
+    rel = str(path.relative_to(ctx.workdir.resolve()))
+    return ToolResult(output=clip(text, 30_000), detail=rel, preview=clip(text, 30_000))
+
+
+async def _search_knowledge(args: dict[str, Any], ctx: ToolContext) -> ToolResult:  # noqa: ARG001
+    from ..knowledge import get_index  # noqa: PLC0415
+
     query = str(args.get("query", ""))
-    base = os.environ.get("NEXORA_SEARCH_URL", "").rstrip("/")
-    if not base:
-        raise ToolError("Web search is not configured. Set NEXORA_SEARCH_URL to a SearXNG instance (JSON API) or use fetch_page with a known URL.")
-    async with httpx.AsyncClient(timeout=settings.http_timeout) as c:
-        r = await c.get(f"{base}/search", params={"q": query, "format": "json"})
-    r.raise_for_status()
-    results = r.json().get("results", [])[:8]
-    lines = [f"[{i + 1}] {x.get('title')}\n{x.get('url')}\n{x.get('content', '')}" for i, x in enumerate(results)]
-    return ToolResult(output="\n\n".join(lines) or "No results", detail=query)
+    hits = get_index().search(query, k=int(args.get("k", 5) or 5))
+    if not hits:
+        return ToolResult(output="No matching passages in the knowledge base.", detail=query)
+    out = "\n\n".join(f"[{i + 1}] {h.source} (chunk {h.chunk + 1}, score {h.score})\n{h.text}" for i, h in enumerate(hits))
+    return ToolResult(output=out, detail=query)
 
 
 # --------------------------------------------------------------------------- communication
@@ -254,6 +402,7 @@ TOOLS: list[Tool] = [
         {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
         _fetch_page,
         summarize=lambda a: str(a.get("url", "")),
+        policy=_site_policy,
     ),
     Tool(
         "web_search",
@@ -295,6 +444,71 @@ TOOLS: list[Tool] = [
         always_ask=True,
         risk="high",
         summarize=lambda a: f"{_plural(len(a.get('to') or []), 'recipient')} · {a.get('subject', '')}"[:80],
+    ),
+]
+
+TOOLS += [
+    Tool(
+        "browser_open",
+        "t1",
+        "browser",
+        "Browsing",
+        "Open a URL in a real browser. Returns the page text, a numbered list of clickable/typeable elements and a screenshot.",
+        {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
+        _browser_open,
+        summarize=lambda a: str(a.get("url", ""))[:80],
+        policy=_site_policy,
+    ),
+    Tool(
+        "browser_click",
+        "t1",
+        "browser",
+        "Clicking",
+        "Click an element on the current page by its number from the last browser result.",
+        {"type": "object", "properties": {"element": {"type": "integer"}}, "required": ["element"]},
+        _browser_click,
+        summarize=lambda a: f"element {a.get('element')}",
+    ),
+    Tool(
+        "browser_type",
+        "t1",
+        "browser",
+        "Typing",
+        "Type text into an element (by number) on the current page; set submit=true to press Enter.",
+        {"type": "object", "properties": {"element": {"type": "integer"}, "text": {"type": "string"}, "submit": {"type": "boolean"}}, "required": ["text"]},
+        _browser_type,
+        risk="medium",
+        summarize=lambda a: f"“{str(a.get('text', ''))[:40]}”",
+    ),
+    Tool(
+        "browser_scroll",
+        "t1",
+        "browser",
+        "Scrolling",
+        "Scroll the current page: down, up, top or bottom.",
+        {"type": "object", "properties": {"direction": {"type": "string", "enum": ["down", "up", "top", "bottom"]}}},
+        _browser_scroll,
+        summarize=lambda a: str(a.get("direction", "down")),
+    ),
+    Tool(
+        "read_document",
+        "t11",
+        "file",
+        "Reading document",
+        "Extract the text of a document in the workspace (PDF, Word .docx, Excel .xlsx, CSV, Markdown, HTML, text).",
+        {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+        _read_document,
+        summarize=lambda a: str(a.get("path", "")),
+    ),
+    Tool(
+        "search_knowledge",
+        None,
+        "search",
+        "Searching knowledge",
+        "Search the user's knowledge base (their uploaded documents) and return the most relevant passages.",
+        {"type": "object", "properties": {"query": {"type": "string"}, "k": {"type": "integer"}}, "required": ["query"]},
+        _search_knowledge,
+        summarize=lambda a: str(a.get("query", ""))[:80],
     ),
 ]
 

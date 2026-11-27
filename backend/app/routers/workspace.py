@@ -1,23 +1,24 @@
-"""Everything else the UI reads: models, files, tools, memory, notifications, logs, research, system."""
+"""Models & model connection, preferences, usage, tools, memory, notifications, logs, system."""
 
 from __future__ import annotations
 
-import os
 import platform
 import sys
 import time
+from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from .. import auth
 from ..agent.runtime import get_runtime
+from ..auth import actor, current_user, require_user
 from ..config import settings
+from ..llm.provider import OpenAICompatibleProvider, get_provider, llm_connection
 from ..schemas import MemoryFact, MemoryFactIn, ToolUpdate
 from ..store import store
-from ..tools.base import ToolError, safe_path
 
-router = APIRouter(prefix="/api", tags=["workspace"])
+router = APIRouter(prefix="/api", tags=["workspace"], dependencies=[Depends(require_user)])
 STARTED = time.time()
 
 
@@ -38,37 +39,98 @@ def update_model(model_id: str, body: dict[str, Any]) -> dict:
     return m.dump()
 
 
+PREF_KEYS = {"defaultModel", "modelConfig", "sitePermissions", "browser", "security", "general", "budget"}
+
+
 @router.get("/preferences")
 def get_preferences() -> dict:
-    return store.preferences
+    return {k: v for k, v in store.preferences.items() if k in PREF_KEYS}
 
 
 @router.put("/preferences")
 def put_preferences(body: dict[str, Any]) -> dict:
-    store.preferences.update(body)
+    store.preferences.update({k: v for k, v in body.items() if k in PREF_KEYS})
     store.save()
-    return store.preferences
+    return get_preferences()
 
 
-# ---------------------------------------------------------------- files
-@router.get("/files")
-def list_files() -> list[dict]:
-    return [f.dump() for f in store.files]
+# ---------------------------------------------------------------- model connection (Settings → Models)
+def _public_connection() -> dict:
+    c = llm_connection()
+    stored = store.preferences.get("llm") or {}
+    key = c["apiKey"]
+    return {
+        "baseUrl": c["baseUrl"],
+        "model": c["model"],
+        "source": c["source"],  # "settings" | "env" | None (demo mode)
+        "hasKey": bool(key),
+        "keyHint": f"••••{key[-4:]}" if len(key) >= 8 else ("••••" if key else ""),
+        "priceInput": float(stored.get("priceInput") or settings.price_input),
+        "priceOutput": float(stored.get("priceOutput") or settings.price_output),
+        "provider": get_runtime().provider.name,
+    }
 
 
-@router.get("/files/{file_id}/content")
-def file_content(file_id: str) -> FileResponse:
-    """Agent-generated files (id ``NX-148:report.md``) are served from the task workspace."""
-    if ":" not in file_id:
-        raise HTTPException(404, "Demo file has no stored content")
-    task_id, rel = file_id.split(":", 1)
+@router.get("/llm")
+def get_llm() -> dict:
+    return _public_connection()
+
+
+@router.put("/llm")
+def put_llm(body: dict[str, Any], request: Request) -> dict:
+    """Save the connection (empty ``baseUrl`` = back to env/demo). An omitted ``apiKey`` keeps the stored key."""
+    cur = dict(store.preferences.get("llm") or {})
+    if "baseUrl" in body:
+        cur["baseUrl"] = str(body["baseUrl"] or "").strip().rstrip("/")
+    if "model" in body:
+        cur["model"] = str(body["model"] or "").strip()
+    if body.get("apiKey") is not None:
+        cur["apiKey"] = str(body["apiKey"]).strip()
+    for k in ("priceInput", "priceOutput"):
+        if body.get(k) is not None:
+            cur[k] = float(body[k])
+    if not cur.get("baseUrl"):
+        cur.pop("apiKey", None)
+    store.preferences["llm"] = cur
+    get_runtime().provider = get_provider()  # new tasks use the new connection immediately
+    store.log("info", "models", f"model connection updated ({cur.get('baseUrl') or 'demo'} · {cur.get('model') or '-'})", actor(request))
+    store.save()
+    return _public_connection()
+
+
+@router.post("/llm/test")
+async def test_llm(body: dict[str, Any] | None = None) -> dict:
+    """Verify a connection. Uses the posted values when given, otherwise the saved ones."""
+    body = body or {}
+    c = llm_connection()
+    base = str(body.get("baseUrl") or c["baseUrl"]).rstrip("/")
+    if not base:
+        return {"ok": False, "message": "No base URL — Nexora is in demo mode."}
+    key = body["apiKey"] if body.get("apiKey") else c["apiKey"]
+    model = str(body.get("model") or c["model"])
+    started = time.monotonic()
     try:
-        p = safe_path(settings.workspace / task_id, rel)
-    except ToolError as e:
-        raise HTTPException(400, str(e)) from e
-    if not p.is_file():
-        raise HTTPException(404, "File not found")
-    return FileResponse(p, filename=p.name)
+        reply = await OpenAICompatibleProvider(base, key, model).ping()
+    except Exception as e:  # noqa: BLE001 — report any failure to the UI
+        return {"ok": False, "message": str(e).splitlines()[0][:300] or type(e).__name__}
+    return {"ok": True, "message": f"{model} replied “{reply[:40]}” in {time.monotonic() - started:.1f}s"}
+
+
+@router.get("/usage")
+def usage(request: Request) -> dict:
+    month = datetime.now().strftime("%Y-%m")
+    spend = store.preferences.get("spend") or {}
+    if spend.get("month") != month:
+        spend = {"month": month, "usd": 0.0, "tokens": 0}
+    tasks = [t for t in store.visible(store.tasks, current_user(request)) if t.usage]
+    top = sorted(tasks, key=lambda t: t.usage.cost if t.usage else 0, reverse=True)[:8]
+    return {
+        "month": month,
+        "spendUsd": round(float(spend.get("usd", 0)), 4),
+        "tokens": int(spend.get("tokens", 0)),
+        "budget": store.preferences.get("budget") or {},
+        "tasks": [{"id": t.id, "title": t.title, **(t.usage.dump() if t.usage else {})} for t in top],
+    }
 
 
 # ---------------------------------------------------------------- tools
@@ -78,7 +140,7 @@ def list_tools() -> list[dict]:
 
 
 @router.patch("/tools/{tool_id}")
-def update_tool(tool_id: str, body: ToolUpdate) -> dict:
+def update_tool(tool_id: str, body: ToolUpdate, request: Request) -> dict:
     t = store.tool(tool_id)
     if not t:
         raise HTTPException(404, "Tool not found")
@@ -86,24 +148,33 @@ def update_tool(tool_id: str, body: ToolUpdate) -> dict:
         t.permission = body.permission
     if body.enabled is not None:
         t.enabled = body.enabled
-    store.log("info", "policy", f"{t.name}: permission={t.permission} enabled={t.enabled}", "Bashir")
+    store.log("info", "policy", f"{t.name}: permission={t.permission} enabled={t.enabled}", actor(request))
     store.save()
     return t.dump()
 
 
 @router.get("/tool-runs")
-def tool_runs(limit: int = 100) -> list[dict]:
-    return [r.dump() for r in store.tool_runs[:limit]]
+def tool_runs(request: Request, limit: int = 100) -> list[dict]:
+    user = current_user(request)
+    runs = store.tool_runs if user is None else [r for r in store.tool_runs if (t := store.task(r.task)) and t.owner == user]
+    return [r.dump() for r in runs[:limit]]
 
 
 # ---------------------------------------------------------------- memory
+def _fact(fact_id: str, request: Request) -> MemoryFact:
+    m = next((m for m in store.memory if m.id == fact_id), None)
+    if not m or not store.owned(m, current_user(request)):
+        raise HTTPException(404, "Memory not found")
+    return m
+
+
 @router.get("/memory")
-def list_memory() -> list[dict]:
-    return [m.dump() for m in store.memory]
+def list_memory(request: Request) -> list[dict]:
+    return [m.dump() for m in store.visible(store.memory, current_user(request))]
 
 
 @router.post("/memory", status_code=201)
-def add_memory(body: MemoryFactIn) -> dict:
+def add_memory(body: MemoryFactIn, request: Request) -> dict:
     m = MemoryFact(
         id=store.next_id("mf"),
         text=body.text,
@@ -113,6 +184,7 @@ def add_memory(body: MemoryFactIn) -> dict:
         source="Added manually",
         confidence=1.0,
         updated="just now",
+        owner=current_user(request),
     )
     store.memory.insert(0, m)
     store.save()
@@ -120,38 +192,28 @@ def add_memory(body: MemoryFactIn) -> dict:
 
 
 @router.put("/memory/{fact_id}")
-def update_memory(fact_id: str, body: MemoryFactIn) -> dict:
-    m = next((m for m in store.memory if m.id == fact_id), None)
-    if not m:
-        raise HTTPException(404, "Memory not found")
+def update_memory(fact_id: str, body: MemoryFactIn, request: Request) -> dict:
+    m = _fact(fact_id, request)
     m.text, m.category, m.scope, m.enabled, m.updated = body.text, body.category, body.scope, body.enabled, "just now"
     store.save()
     return m.dump()
 
 
 @router.delete("/memory/{fact_id}", status_code=204)
-def delete_memory(fact_id: str) -> None:
-    m = next((m for m in store.memory if m.id == fact_id), None)
-    if not m:
-        raise HTTPException(404, "Memory not found")
-    store.memory.remove(m)
+def delete_memory(fact_id: str, request: Request) -> None:
+    store.memory.remove(_fact(fact_id, request))
     store.save()
-
-
-@router.get("/knowledge")
-def knowledge() -> list[dict]:
-    return store.knowledge_sources
 
 
 # ---------------------------------------------------------------- notifications & logs
 @router.get("/notifications")
-def notifications() -> list[dict]:
-    return [n.dump() for n in store.notifications]
+def notifications(request: Request) -> list[dict]:
+    return [n.dump() for n in store.visible(store.notifications, current_user(request))]
 
 
 @router.post("/notifications/read-all")
-def read_all() -> dict:
-    for n in store.notifications:
+def read_all(request: Request) -> dict:
+    for n in store.visible(store.notifications, current_user(request)):
         n.read = True
     return {"ok": True}
 
@@ -161,50 +223,39 @@ def logs(level: str | None = None, limit: int = 200) -> list[dict]:
     return [entry.dump() for entry in store.logs if not level or entry.level == level][:limit]
 
 
-# ---------------------------------------------------------------- research, automations, projects (read models)
-@router.get("/research")
-def research() -> dict:
-    return {"history": store.research_history, "report": store.research_report, "citations": store.citations}
+# ---------------------------------------------------------------- system (public: health, auth config)
+public = APIRouter(prefix="/api", tags=["system"])
 
 
-@router.get("/automations")
-def automations() -> list[dict]:
-    return store.automations
-
-
-@router.patch("/automations/{aid}")
-def update_automation(aid: str, body: dict[str, Any]) -> dict:
-    a = next((a for a in store.automations if a.get("id") == aid), None)
-    if not a:
-        raise HTTPException(404, "Automation not found")
-    if "enabled" in body:
-        a["enabled"] = bool(body["enabled"])
-    store.save()
-    return a
-
-
-@router.get("/projects")
-def projects() -> list[dict]:
-    return store.projects
-
-
-# ---------------------------------------------------------------- system
-@router.get("/health")
+@public.get("/health")
 def health() -> dict:
     rt = get_runtime()
+    c = llm_connection()
     return {
         "status": "ok",
         "provider": rt.provider.name,
-        "llm": {"configured": settings.llm_enabled, "model": settings.llm_model if settings.llm_enabled else None},
+        "llm": {"configured": bool(c["baseUrl"]), "model": c["model"] or None},
+        "auth": settings.auth,
         "uptime": round(time.time() - STARTED),
     }
 
 
+@public.get("/auth/config")
+def auth_config() -> dict:
+    """Public settings the frontend needs to show the sign-in screen (no build-time env required)."""
+    if not auth.enabled():
+        return {"mode": "none"}
+    return {"mode": "supabase", "supabaseUrl": settings.supabase_url, "anonKey": settings.supabase_anon_key}
+
+
 @router.get("/diagnostics")
 def diagnostics() -> dict:
+    from ..browser import get_browser  # noqa: PLC0415
+
     rt = get_runtime()
     ws = settings.workspace
-    search = os.environ.get("NEXORA_SEARCH_URL")
+    c = llm_connection()
+    b = get_browser()
     used = sum(p.stat().st_size for p in ws.rglob("*") if p.is_file()) if ws.exists() else 0
     return {
         "services": [
@@ -212,10 +263,17 @@ def diagnostics() -> dict:
             {"name": "Agent runtime", "status": "operational", "detail": f"{sum(rt.is_running(t.id) for t in store.tasks)} active run(s)"},
             {
                 "name": "LLM provider",
-                "status": "operational" if settings.llm_enabled else "degraded",
-                "detail": settings.llm_model if settings.llm_enabled else "demo mode — no model configured",
+                "status": "operational" if c["baseUrl"] else "degraded",
+                "detail": c["model"] if c["baseUrl"] else "demo mode — no model configured",
             },
-            {"name": "Web search", "status": "operational" if search else "degraded", "detail": "SearXNG" if search else "not configured"},
+            {"name": "Web search", "status": "operational", "detail": "SearXNG" if settings.search_url else "DuckDuckGo (default)"},
+            {"name": "Browser", "status": "operational" if b.enabled else "degraded", "detail": b.unavailable_reason or "Playwright · Chromium"},
+            {
+                "name": "Code sandbox",
+                "status": "operational",
+                "detail": "Docker containers" if settings.sandbox == "docker" else "local subprocess (not isolated)",
+            },
+            {"name": "Persistence", "status": "operational", "detail": "Postgres" if settings.database_url else "JSON file"},
         ],
         "system": {"python": sys.version.split()[0], "platform": platform.platform(), "workspace": str(ws), "workspaceBytes": used},
     }

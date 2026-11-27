@@ -19,8 +19,23 @@ from typing import Any
 
 from ..config import settings
 from ..events import bus
-from ..llm.provider import LLMProvider, get_provider
-from ..schemas import ApprovalRequest, Artifact, FileItem, NotificationItem, PlanStep, Task, TaskError, TaskEvent, TaskResult, ToolRun
+from ..files import copy_attachments
+from ..llm.provider import STEER_PREFIX, LLMProvider, get_provider
+from ..schemas import (
+    ApprovalRequest,
+    Artifact,
+    FileItem,
+    NotificationItem,
+    PlanStep,
+    Source,
+    Task,
+    TaskError,
+    TaskEvent,
+    TaskMessage,
+    TaskResult,
+    ToolRun,
+    Usage,
+)
 from ..store import now_hms, store
 from ..tools.base import ToolContext, ToolError, human_size
 from ..tools.builtin import BY_NAME, TOOLS
@@ -35,12 +50,21 @@ Plan:
 {memory}"""
 
 
+SOURCE_COLORS = ["#6e7bff", "#3ce0c8", "#f5b544", "#e5484d", "#3ccb7f", "#4cb3ff", "#c084fc", "#f97316"]
+
+
+class BudgetExceeded(RuntimeError):
+    pass
+
+
 @dataclass
 class _Run:
     task_id: str
     job: asyncio.Task | None = None
     decision: asyncio.Future | None = None
     resume: asyncio.Event = field(default_factory=asyncio.Event)
+    inbox: list[str] = field(default_factory=list)  # steering instructions not yet seen by the model
+    followup: str | None = None
 
 
 class AgentRuntime:
@@ -49,11 +73,29 @@ class AgentRuntime:
         self.runs: dict[str, _Run] = {}
 
     # ------------------------------------------------------------------ public API
-    def start(self, task: Task) -> None:
-        run = _Run(task.id)
+    def start(self, task: Task, followup: str | None = None) -> None:
+        run = _Run(task.id, followup=followup)
         run.resume.set()
         self.runs[task.id] = run
         run.job = asyncio.create_task(self._run(task, run), name=f"agent:{task.id}")
+
+    def steer(self, task_id: str, text: str) -> str:
+        """Deliver a user message to a task.
+
+        * running / paused / awaiting approval → queued for the model's next turn (``"queued"``)
+        * finished (completed / failed) → the task continues as a follow-up run (``"followup"``)
+        """
+        t = store.task(task_id)
+        if t is None:
+            raise KeyError(task_id)
+        if self.is_running(task_id):
+            self.runs[task_id].inbox.append(text)
+            t.thread.append(TaskMessage(id=store.next_id("tm"), role="user", content=text, time=now_hms(), kind="instruction"))
+            self._publish(t)
+            return "queued"
+        t.thread.append(TaskMessage(id=store.next_id("tm"), role="user", content=text, time=now_hms(), kind="followup"))
+        self.start(t, followup=text)
+        return "followup"
 
     def is_running(self, task_id: str) -> bool:
         r = self.runs.get(task_id)
@@ -101,8 +143,8 @@ class AgentRuntime:
         t.status = status  # type: ignore[assignment]
         self._publish(t)
 
-    def _notify(self, kind: str, title: str, body: str, to: str) -> None:
-        n = NotificationItem(id=store.next_id("n"), kind=kind, title=title, body=body, time="now", to=to)  # type: ignore[arg-type]
+    def _notify(self, kind: str, title: str, body: str, to: str, owner: str | None = None) -> None:
+        n = NotificationItem(id=store.next_id("n"), kind=kind, title=title, body=body, time="now", to=to, owner=owner)  # type: ignore[arg-type]
         store.notifications.insert(0, n)
         bus.publish("notifications", "notification", n.dump())
 
@@ -111,10 +153,10 @@ class AgentRuntime:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def _advance(self, t: Task, step_no: int | None) -> PlanStep | None:
+    def _advance(self, t: Task, step_no: int | None, offset: int = 0) -> PlanStep | None:
         if not t.steps:
             return None
-        idx = max(0, min(len(t.steps) - 1, (step_no or 1) - 1))
+        idx = max(offset, min(len(t.steps) - 1, offset + (step_no or 1) - 1))
         for i, s in enumerate(t.steps):
             if i < idx and s.status in ("pending", "active"):
                 s.status = "done"
@@ -143,44 +185,116 @@ class AgentRuntime:
                 if s.status == "active":
                     s.status = "failed"
             store.log("error", "agent", f"{t.id} failed: {e}", t.id)
-            self._notify("error", "Task failed", f"{t.id} · {t.title}", f"/tasks/{t.id}")
+            self._notify("error", "Task failed", f"{t.id} · {t.title}", f"/tasks/{t.id}", t.owner)
             self._publish(t)
         finally:
             secs = int(time.monotonic() - started)
             t.duration = f"{secs // 60}m {secs % 60:02d}s" if secs >= 60 else f"{secs}s"
+            await self._close_browser(t.id)
             store.save()
 
+    async def _close_browser(self, task_id: str) -> None:
+        try:
+            from ..browser import get_browser  # noqa: PLC0415
+
+            if get_browser().has(task_id):
+                await get_browser().close(task_id)
+        except Exception:  # noqa: BLE001, S110 — best effort
+            pass
+
+    # ---------------------------------------------------------------- usage & budget
+    def _charge(self, t: Task, usage: dict[str, int]) -> None:
+        if not usage:
+            return
+        conn = store.preferences.get("llm") or {}
+        p_in = float(conn.get("priceInput") or settings.price_input)
+        p_out = float(conn.get("priceOutput") or settings.price_output)
+        cost = usage.get("input", 0) / 1e6 * p_in + usage.get("output", 0) / 1e6 * p_out
+        t.usage = t.usage or Usage()
+        t.usage.input_tokens += usage.get("input", 0)
+        t.usage.output_tokens += usage.get("output", 0)
+        t.usage.cost = round(t.usage.cost + cost, 6)
+        month = datetime.now().strftime("%Y-%m")
+        spend = store.preferences.get("spend") or {}
+        if spend.get("month") != month:
+            spend = {"month": month, "usd": 0.0, "tokens": 0}
+        spend["usd"] = round(float(spend.get("usd", 0)) + cost, 6)
+        spend["tokens"] = int(spend.get("tokens", 0)) + usage.get("input", 0) + usage.get("output", 0)
+        store.preferences["spend"] = spend
+
+    def _check_budget(self, t: Task) -> None:
+        budget = store.preferences.get("budget") or {}
+        spend = store.preferences.get("spend") or {}
+        monthly = budget.get("monthlyUsd")
+        if monthly and spend.get("month") == datetime.now().strftime("%Y-%m") and float(spend.get("usd", 0)) >= float(monthly):
+            raise BudgetExceeded(f"Monthly budget of ${float(monthly):.2f} reached — raise it in Settings → Models → Usage & limits")
+        per_task = budget.get("perTaskUsd")
+        if per_task and t.usage and t.usage.cost >= float(per_task):
+            raise BudgetExceeded(f"Per-task limit of ${float(per_task):.2f} reached")
+
+    # ---------------------------------------------------------------- the loop
     async def _execute(self, t: Task, run: _Run) -> None:
-        memory = [m.text for m in store.memory if m.enabled]
+        provider = self.provider  # keep one provider for the whole run even if settings change mid-way
+        memory = [m.text for m in store.memory if m.enabled and store.owned(m, t.owner)]
+        ctx = ToolContext(task_id=t.id, workdir=self._workdir(t))
+        followup = run.followup
+        prev_summary = t.result.summary if t.result else (t.error.message if t.error else "")
+
+        # Attachments are copied into the task folder so tools can open them.
+        prompt = t.prompt
+        files = copy_attachments(t.attachments or [], ctx.workdir) if not followup else []
+        if t.attachments and not followup:
+            listing = "\n".join(f"- {rel}" for rel in files) or "\n".join(f"- {a.name} (not uploaded — name only)" for a in t.attachments)
+            prompt += f"\n\nAttached files (in the workspace):\n{listing}\n"
+        if followup:
+            prompt = f"Follow-up request: {followup}\n\nOriginal task: {t.prompt}"
+
         # 1. Plan
         t.status = "planning"
         t.live = True
+        t.error = None
+        if followup:
+            t.result = None
         self._publish(t)
-        plan = await self.provider.plan(t.prompt, memory)
+        self._check_budget(t)
+        plan = await provider.plan(prompt, memory)
+        self._charge(t, plan.usage)
         if not t.title:
             t.title = plan.title
         t.tags = t.tags or plan.tags
-        t.steps = [PlanStep(id=f"s{i + 1}", title=s, status="pending") for i, s in enumerate(plan.steps)]
+        offset = len(t.steps) if followup else 0
+        new_steps = [PlanStep(id=f"s{offset + i + 1}", title=s, status="pending") for i, s in enumerate(plan.steps)]
+        t.steps = (t.steps + new_steps) if followup else new_steps
         t.status = "running"
-        store.log("info", "agent", f"plan created with {len(t.steps)} steps (provider={self.provider.name})", t.id)
+        store.log("info", "agent", f"{'follow-up ' if followup else ''}plan created with {len(new_steps)} steps (provider={provider.name})", t.id)
         self._publish(t)
 
         # 2. Act
-        plan_txt = "\n".join(f"{i + 1}. {s.title}" for i, s in enumerate(t.steps))
-        mem_txt = ("\nUser preferences:\n- " + "\n- ".join(memory)) if memory else ""
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM_PROMPT.format(plan=plan_txt, memory=mem_txt)},
-            {"role": "user", "content": t.prompt},
-        ]
+        plan_txt = "\n".join(f"{i + 1}. {s.title}" for i, s in enumerate(new_steps))
+        mem_txt = (("\nUser preferences:\n- " + "\n- ".join(memory)) if memory else "") + self._custom_system()
+        messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT.format(plan=plan_txt, memory=mem_txt)}]
+        if followup:
+            messages += [
+                {"role": "user", "content": t.prompt},
+                {"role": "assistant", "content": prev_summary or "(previous run produced no summary)"},
+                {"role": "user", "content": prompt},
+            ]
+        else:
+            messages.append({"role": "user", "content": prompt})
         schemas = [tool.schema() for tool in TOOLS if self._allowed(tool) != "blocked"]
-        ctx = ToolContext(task_id=t.id, workdir=self._workdir(t))
-        artifacts: dict[str, None] = {}
+        artifacts: dict[str, None] = {a.name: None for a in (t.result.artifacts if t.result else [])}
 
         for _ in range(settings.max_agent_iterations):
             await run.resume.wait()
-            turn = await self.provider.step(messages, schemas)
+            self._drain_inbox(t, run, messages)
+            self._check_budget(t)
+            turn = await provider.step(messages, schemas)
+            self._charge(t, turn.usage)
             if not turn.tool_calls:
-                self._finish(t, turn.content, list(artifacts), ctx)
+                if run.inbox:  # an instruction arrived while the model was finishing: let it react
+                    messages.append({"role": "assistant", "content": turn.content or ""})
+                    continue
+                self._finish(t, turn.content, list(artifacts), ctx, offset)
                 return
             messages.append(
                 {
@@ -192,11 +306,35 @@ class AgentRuntime:
                 }
             )
             for call in turn.tool_calls:
-                output = await self._call_tool(t, run, ctx, call.name, call.arguments, artifacts)
+                output = await self._call_tool(t, run, ctx, call.name, call.arguments, artifacts, offset)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": output})
-            if settings.demo_delay and self.provider.name == "demo":
+            if settings.demo_delay and provider.name == "demo":
                 await asyncio.sleep(settings.demo_delay)
         raise RuntimeError(f"Stopped after {settings.max_agent_iterations} iterations without finishing")
+
+    @staticmethod
+    def _custom_system() -> str:
+        extra = str((store.preferences.get("modelConfig") or {}).get("systemPrompt") or "").strip()
+        return f"\nAdditional instructions from the user's settings:\n{extra}" if extra else ""
+
+    def _drain_inbox(self, t: Task, run: _Run, messages: list[dict[str, Any]]) -> None:
+        while run.inbox:
+            text = run.inbox.pop(0)
+            messages.append({"role": "user", "content": f"{STEER_PREFIX} {text}"})
+            step = next((s for s in t.steps if s.status == "active"), None) or next((s for s in t.steps if s.status == "pending"), None)
+            ev = TaskEvent(
+                id=store.next_id("e"),
+                step_id=step.id if step else (t.steps[-1].id if t.steps else "s1"),
+                kind="think",
+                label="Instruction received",
+                detail=text[:80],
+                time=now_hms(),
+                status="done",
+                output=text,
+            )
+            t.events.append(ev)
+            store.log("info", "agent", f"instruction delivered: {text[:80]}", t.id)
+            self._publish(t)
 
     def _allowed(self, tool) -> str:
         if tool.directory_id is None:
@@ -208,10 +346,10 @@ class AgentRuntime:
             return "blocked"
         return "ask" if tool.always_ask or info.permission == "ask" else "auto"
 
-    async def _call_tool(self, t: Task, run: _Run, ctx: ToolContext, name: str, args: dict[str, Any], artifacts: dict[str, None]) -> str:
+    async def _call_tool(self, t: Task, run: _Run, ctx: ToolContext, name: str, args: dict[str, Any], artifacts: dict[str, None], offset: int = 0) -> str:
         tool = BY_NAME.get(name)
         raw_step = args.pop("step", None)
-        step = self._advance(t, raw_step if isinstance(raw_step, int) else None)
+        step = self._advance(t, raw_step if isinstance(raw_step, int) else None, offset)
         step_id = step.id if step else "s1"
         if tool is None:
             return f"Error: unknown tool '{name}'"
@@ -221,9 +359,13 @@ class AgentRuntime:
         info = store.tool(tool.directory_id) if tool.directory_id else None
 
         policy = self._allowed(tool)
+        if tool.policy and policy != "blocked":
+            extra = tool.policy(args)
+            if extra == "blocked" or (extra == "ask" and policy == "auto"):
+                policy = extra
         if policy == "blocked":
             ev.status = "failed"
-            ev.output = "Blocked by tool policy (Settings → Tools)."
+            ev.output = "Blocked by policy (Settings → Tools, or Browser permissions for this site)."
             self._record_run(t, tool.name if not info else info.name, ev.detail or name, "denied", 0)
             self._publish(t)
             return "Error: this tool is blocked by the user's policy. Choose another approach."
@@ -262,6 +404,9 @@ class AgentRuntime:
 
         ev.status = "done" if res.ok else "failed"
         ev.output = res.preview if res.preview is not None else res.output
+        ev.image, ev.url = res.image, res.url
+        if res.sources:
+            self._add_sources(t, res.sources)
         if res.detail and not ev.detail:
             ev.detail = res.detail
         for a in res.artifacts:
@@ -286,7 +431,7 @@ class AgentRuntime:
         )
         t.status = "awaiting_approval"
         store.log("warn", "policy", f"{tool.name} requires approval", t.id)
-        self._notify("approval", "Approval needed", f"{t.id} wants to {tool.label.lower()}: {tool.detail_for(args)}", f"/tasks/{t.id}")
+        self._notify("approval", "Approval needed", f"{t.id} wants to {tool.label.lower()}: {tool.detail_for(args)}", f"/tasks/{t.id}", t.owner)
         self._publish(t)
         try:
             approved, always, edited = await run.decision
@@ -298,13 +443,37 @@ class AgentRuntime:
         self._publish(t)
         return approved, always, edited
 
+    def _add_sources(self, t: Task, found: list[dict[str, Any]]) -> None:
+        from urllib.parse import urlparse  # noqa: PLC0415
+
+        t.sources = t.sources or []
+        known = {s.url for s in t.sources}
+        for src in found:
+            url = str(src.get("url", ""))
+            if not url.startswith("http") or url in known:
+                continue
+            n = len(t.sources) + 1
+            t.sources.append(
+                Source(
+                    id=n,
+                    title=str(src.get("title") or url)[:160],
+                    domain=(urlparse(url).hostname or "").removeprefix("www."),
+                    url=url,
+                    snippet=str(src.get("snippet", ""))[:300],
+                    relevance=round(max(0.5, 0.98 - 0.05 * (n - 1)), 2),
+                    color=SOURCE_COLORS[(n - 1) % len(SOURCE_COLORS)],
+                )
+            )
+            known.add(url)
+        del t.sources[40:]
+
     def _record_run(self, t: Task, tool: str, action: str, status: str, secs: float) -> None:
         r = ToolRun(id=store.next_id("r"), tool=tool, action=action[:120], task=t.id, status=status, duration=f"{secs:.1f}s", time="just now")  # type: ignore[arg-type]
         store.tool_runs.insert(0, r)
         del store.tool_runs[300:]
 
-    def _finish(self, t: Task, summary: str, artifact_paths: list[str], ctx: ToolContext) -> None:
-        for s in t.steps:
+    def _finish(self, t: Task, summary: str, artifact_paths: list[str], ctx: ToolContext, offset: int = 0) -> None:
+        for s in t.steps[offset:]:
             if s.status in ("active", "pending"):
                 s.status = "done"
         arts: list[Artifact] = []
@@ -320,14 +489,22 @@ class AgentRuntime:
                 store.files.insert(
                     0,
                     FileItem(
-                        id=f"{t.id}:{rel}", name=p.name, type=ext, size=size, modified=datetime.now().strftime("Today %H:%M"), source=f"Task {t.id}", folder=""
+                        id=f"{t.id}:{rel}",
+                        name=p.name,
+                        type=ext,
+                        size=size,
+                        modified=datetime.now().strftime("Today %H:%M"),
+                        source=f"Task {t.id}",
+                        folder="Research" if t.kind == "research" else "",
+                        owner=t.owner,
                     ),
                 )
         t.result = TaskResult(summary=summary.strip() or "Done.", artifacts=arts)
+        t.thread.append(TaskMessage(id=store.next_id("tm"), role="assistant", content=t.result.summary, time=now_hms(), kind="summary"))
         t.status = "completed"
         t.live = False
         store.log("info", "agent", f"{t.id} completed with {len(arts)} artifact(s)", t.id)
-        self._notify("success", "Task completed", f"{t.id} · {t.title}", f"/tasks/{t.id}")
+        self._notify("success", "Task completed", f"{t.id} · {t.title}", f"/tasks/{t.id}", t.owner)
         self._publish(t)
 
 
