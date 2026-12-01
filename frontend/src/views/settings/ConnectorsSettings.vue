@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Mail, HardDrive, CalendarDays, Github, MessageSquare, Plug, Plus, RefreshCw, Trash2, Copy, LoaderCircle, PlugZap, Pencil, TriangleAlert } from 'lucide-vue-next'
+import { Mail, HardDrive, CalendarDays, Github, MessageSquare, Plug, Plus, RefreshCw, Trash2, Copy, LoaderCircle, PlugZap, Pencil, TriangleAlert, LogIn } from 'lucide-vue-next'
 import NxToggle from '@/components/ui/NxToggle.vue'
 import NxDialog from '@/components/ui/NxDialog.vue'
+import ConnectorCatalog from '@/components/connectors/ConnectorCatalog.vue'
 import { api } from '@/api/client'
 import { useUi } from '@/stores/ui'
 import { useBackend } from '@/stores/backend'
@@ -12,6 +13,7 @@ interface McpTool { name: string; description: string }
 interface McpServer {
   id: string; name: string; transport: 'http' | 'stdio'; url?: string; command?: string; args?: string[]
   headers: Record<string, string>; env: Record<string, string>; enabled: boolean; requireApproval: boolean; tools: McpTool[]; error?: string
+  preset?: string; auth?: 'oauth' | 'google' | null; oauth?: { connected: boolean; needsAuth: boolean; refreshable: boolean } | null
 }
 interface Overview {
   google: { connected: boolean; email?: string; hasClient: boolean; clientId?: string; clientFromEnv: boolean; refreshable: boolean; services: Record<string, boolean>; tools: string[] }
@@ -27,6 +29,7 @@ const router = useRouter()
 const ui = useUi()
 const backend = useBackend()
 const data = ref<Overview | null>(null)
+const catalog = ref<InstanceType<typeof ConnectorCatalog> | null>(null)
 const busy = ref('')
 const err = (e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), 'error')
 
@@ -34,6 +37,7 @@ async function load() {
   if (!backend.online) return
   try {
     data.value = await api.get<Overview>('/connectors')
+    catalog.value?.load()
   } catch (e) {
     err(e)
   }
@@ -55,7 +59,10 @@ onMounted(async () => {
   const g = route.query.google
   if (g === 'connected') ui.toast('Google account connected', 'success')
   else if (g === 'error') ui.toast(`Google sign-in failed (${route.query.reason ?? 'unknown'})`, 'error')
-  if (g) router.replace({ query: {} })
+  const m = route.query.mcp
+  if (m === 'connected') ui.toast(`${route.query.name ?? 'App'} connected`, 'success')
+  else if (m === 'error') ui.toast(`Sign-in failed: ${route.query.reason ?? 'unknown error'}`, 'error')
+  if (g || m) router.replace({ query: {} })
 })
 
 /* ---- Google ---- */
@@ -151,6 +158,11 @@ async function refreshMcp(s: McpServer) {
     if (!r.error) delete s.error
     ui.toast(r.error ? `Refresh failed: ${r.error}` : `${r.tools.length} tools`, r.error ? 'error' : 'success')
   }
+}
+const needsSignIn = (s: McpServer) => (s.auth === 'oauth' && (!s.oauth?.connected || s.oauth.needsAuth)) || (s.transport === 'http' && !!s.error?.includes('(401)'))
+async function signInMcp(s: McpServer) {
+  const r = await act(`mcp-${s.id}`, () => api.post<{ url: string }>(`/connectors/mcp/${s.id}/authorize`, {}, 60000))
+  if (r) window.location.href = r.url
 }
 async function removeMcp(s: McpServer) {
   if (!confirm(`Remove MCP server “${s.name}”?`)) return
@@ -262,20 +274,26 @@ const connectedCount = computed(() => (data.value ? [data.value.google.connected
       </div>
     </section>
 
+    <ConnectorCatalog ref="catalog" @changed="load" />
+
     <!-- MCP -->
     <section class="setting-section">
-      <div class="row"><h2 class="grow" style="font-size: var(--text-lg)">Custom MCP servers</h2><button class="btn btn-secondary btn-sm" @click="openMcp()"><Plus />Add server</button></div>
-      <p class="desc">Connect any Model Context Protocol server: its tools become agent tools. Streamable HTTP servers work everywhere; local (stdio) servers need <span class="mono">NEXORA_MCP_STDIO=1</span> on the backend{{ data.mcpStdio ? ' (enabled)' : '' }}.</p>
+      <div class="row"><h2 class="grow" style="font-size: var(--text-lg)">MCP servers</h2><button class="btn btn-secondary btn-sm" @click="openMcp()"><Plus />Add server</button></div>
+      <p class="desc">Everything added from the catalog appears here, plus any other Model Context Protocol server you add yourself (servers that need OAuth show a Sign in button). Its tools become agent tools. Streamable HTTP servers work everywhere; local (stdio) servers need <span class="mono">NEXORA_MCP_STDIO=1</span> on the backend{{ data.mcpStdio ? ' (enabled)' : '' }}.</p>
       <div class="setting-group">
         <div v-if="!data.mcp.length" class="setting-row"><Plug class="kk" /><div class="meta"><div class="help">No MCP servers yet.</div></div></div>
         <div v-for="s in data.mcp" :key="s.id" class="setting-row col">
           <div class="row" style="gap: 10px; width: 100%">
             <Plug class="kk" />
             <div class="meta">
-              <div class="title">{{ s.name }} <span class="pill" style="margin-left: 4px">{{ s.transport }}</span></div>
+              <div class="title">
+                {{ s.name }} <span class="pill" style="margin-left: 4px">{{ s.transport }}</span>
+                <span v-if="s.auth === 'oauth'" class="pill" :class="needsSignIn(s) ? 'pill-warning' : 'pill-success'" style="margin-left: 4px">{{ needsSignIn(s) ? 'Sign-in needed' : 'Signed in' }}</span>
+              </div>
               <div class="help mono truncate">{{ s.transport === 'http' ? s.url : [s.command, ...(s.args ?? [])].join(' ') }}</div>
             </div>
             <div class="control">
+              <button v-if="s.transport === 'http' && (needsSignIn(s) || s.auth === 'oauth')" class="btn btn-sm" :class="needsSignIn(s) ? 'btn-primary' : 'btn-ghost'" :disabled="busy === `mcp-${s.id}`" @click="signInMcp(s)"><LogIn />{{ needsSignIn(s) ? 'Sign in' : 'Reconnect' }}</button>
               <label class="row faint small"><NxToggle :model-value="s.requireApproval" size="sm" label="Ask before each call" @update:model-value="(v: boolean) => patchMcp(s, { requireApproval: v })" />Ask first</label>
               <NxToggle :model-value="s.enabled" size="sm" :label="`Enable ${s.name}`" @update:model-value="(v: boolean) => patchMcp(s, { enabled: v })" />
               <button class="icon-btn icon-btn-sm" title="Refresh tools" aria-label="Refresh tools" :disabled="busy === `mcp-${s.id}`" @click="refreshMcp(s)"><RefreshCw :class="{ spin: busy === `mcp-${s.id}` }" /></button>

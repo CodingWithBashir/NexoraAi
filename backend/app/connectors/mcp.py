@@ -21,6 +21,7 @@ from typing import Any
 from ..config import settings
 from ..store import store
 from ..tools.base import Tool, ToolContext, ToolError, ToolResult, clip
+from . import mcp_oauth
 from .http import client
 
 PROTOCOL = "2025-06-18"
@@ -48,6 +49,8 @@ class _Session:
         self.session_id: str | None = None
         self.proc: asyncio.subprocess.Process | None = None
         self.http = None
+        self.bearer: str | None = None
+        self.retried = False
 
     async def __aenter__(self) -> _Session:
         if self.srv.get("transport") == "stdio":
@@ -68,6 +71,7 @@ class _Session:
         else:
             if not str(self.srv.get("url") or "").startswith(("http://", "https://")):
                 raise ToolError("MCP server URL must start with http(s)://")
+            self.bearer = await _bearer(self.srv)
             self.http = client()
         init = await self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": CLIENT_INFO})
         self.info = init
@@ -92,6 +96,8 @@ class _Session:
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": PROTOCOL}
         h.update({str(k): str(v) for k, v in (self.srv.get("headers") or {}).items()})
+        if self.bearer and not any(k.lower() == "authorization" for k in h):
+            h["Authorization"] = f"Bearer {self.bearer}"
         if self.session_id:
             h["Mcp-Session-Id"] = self.session_id
         return h
@@ -123,6 +129,14 @@ class _Session:
                 if reply.get("id") == rid:
                     return _result(reply)
         r = await self.http.post(self.srv["url"], json=msg, headers=self._headers())  # type: ignore[union-attr]
+        if r.status_code == 401 and self.srv.get("auth") == "oauth" and not self.retried:
+            self.retried = True  # access token rejected: refresh once and retry
+            self.bearer = await mcp_oauth.bearer(self.srv, force_refresh=True)
+            r = await self.http.post(self.srv["url"], json=msg, headers=self._headers())  # type: ignore[union-attr]
+        if r.status_code == 401:
+            if self.srv.get("auth") == "oauth":
+                self.srv.setdefault("oauth", {})["needs_auth"] = True
+            raise ToolError(f"{self.srv.get('name', 'MCP server')} needs you to sign in (401). Connect it in Settings → Connectors.")
         if r.headers.get("mcp-session-id"):
             self.session_id = r.headers["mcp-session-id"]
         if r.status_code >= 400:
@@ -140,6 +154,17 @@ class _Session:
                     return _result(reply)
             raise ToolError("MCP server sent no reply")
         return _result(r.json())
+
+
+async def _bearer(srv: dict[str, Any]) -> str | None:
+    mode = srv.get("auth")
+    if mode == "oauth":
+        return await mcp_oauth.bearer(srv)
+    if mode == "google":
+        from . import google  # noqa: PLC0415
+
+        return await google.token()
+    return None
 
 
 def _result(reply: dict[str, Any]) -> dict[str, Any]:
@@ -215,12 +240,15 @@ def tools() -> list[Tool]:
     return [_make_tool(s, t) for s in servers() if s.get("enabled", True) for t in s.get("tools") or []]
 
 
+TOOL_CATEGORY = {"Developer": "Code", "Design": "Media", "Productivity": "Communication", "Sales": "Communication"}
+
+
 def directory_entry(srv: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": f"mcp-{srv['id']}",
-        "name": f"MCP · {srv['name']}",
-        "description": f"Custom MCP server ({srv.get('transport', 'http')}).",
-        "category": "Data",
+        "name": srv["name"] if srv.get("preset") else f"MCP · {srv['name']}",
+        "description": srv.get("description") or f"Custom MCP server ({srv.get('transport', 'http')}).",
+        "category": TOOL_CATEGORY.get(srv.get("category") or "", "Data"),
         "permission": "ask" if srv.get("requireApproval", True) else "auto",
         "icon": "Plug",
     }
@@ -229,4 +257,5 @@ def directory_entry(srv: dict[str, Any]) -> dict[str, Any]:
 def public(srv: dict[str, Any]) -> dict[str, Any]:
     secret_headers = {k: "••••" for k in (srv.get("headers") or {})}
     secret_env = {k: "••••" for k in (srv.get("env") or {})}
-    return {**{k: v for k, v in srv.items() if k not in ("headers", "env")}, "headers": secret_headers, "env": secret_env}
+    out = {k: v for k, v in srv.items() if k not in ("headers", "env", "oauth")}
+    return {**out, "headers": secret_headers, "env": secret_env, "oauth": mcp_oauth.status(srv)}

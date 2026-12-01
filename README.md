@@ -18,6 +18,8 @@ npm install
 npm run dev            # http://localhost:5173, proxies /api to the backend
 ```
 
+`npm run dev` and `npm run preview` first check that every dependency in `package.json` is installed, and run `npm install` if one is missing. So after a `git pull` that adds a package (for example `@supabase/supabase-js`), you won't see a "Failed to resolve import" error.
+
 With no model configured, the backend runs in **demo mode**. The planner is scripted, but the tools really run, so the whole agent loop works offline. To use a real model, paste an **Amazon Bedrock API key** in **Settings → Models**, or set `NEXORA_BEDROCK_API_KEY` and `NEXORA_BEDROCK_REGION`. Any OpenAI-compatible model also works via `NEXORA_LLM_BASE_URL`, `NEXORA_LLM_API_KEY` and `NEXORA_LLM_MODEL`. See [`backend/README.md`](backend/README.md).
 
 The frontend also works without the backend. It falls back to labelled sample data and simulated task runs.
@@ -31,6 +33,7 @@ The frontend also works without the backend. It falls back to labelled sample da
 - **Slides, charts and documents**: the agent builds PowerPoint decks, charts and Word/PDF reports. Decks, PDFs, sheets and web pages preview right in the app.
 - **Websites**: the agent builds a site and publishes it (after your approval) to a shareable link. Manage your sites under **Sites**.
 - **Connectors**: Gmail, Google Drive/Docs, Calendar, GitHub, Slack and any MCP server become agent tools. Anything that sends or creates something asks first.
+- **App catalog**: one-click connections to the official MCP servers of 25 apps. Most use "Sign in" (MCP OAuth 2.1 with automatic client registration and PKCE); the rest take an API key or a local CLI login. The apps are Notion, Linear, Jira and Confluence, Asana, ClickUp, monday.com, Airtable, HubSpot, Figma, Canva, GitHub, Vercel, Supabase, Neon, Cloudflare, Netlify, Railway, Render, AWS, Hugging Face, Stripe, MongoDB, Snowflake, BigQuery and Databricks.
 - **Playbooks**: reusable recipes with fill-in blanks (pitch deck, landing page, market report, weekly brief, GitHub triage…). Save any task as a playbook.
 - **Memory that learns**: after each task Nexora remembers durable facts about you (it never stores credentials). You can review, edit or turn it off.
 - **Notifications**: email (SMTP) and webhooks (Slack, Discord, signed JSON) when tasks finish, fail or need approval.
@@ -51,6 +54,7 @@ The frontend also works without the backend. It falls back to labelled sample da
 | `frontend/` | Vue 3 + TypeScript app: dashboard, chat, agent tasks, browser, research, files, projects, memory, tools, automations, models, settings; dark and light themes; desktop, tablet and mobile layouts |
 | `backend/` | FastAPI agent runtime, tools, browser, knowledge base, scheduler, auth, persistence, tests |
 | `docs/`, `deploy/`, `docker-compose.yml`, `.github/workflows/` | Deployment guide, env template, Compose stack, CI |
+| `AGENTS.md`, `scripts/` | Rules for AI coding agents (Codex, OpenCode), including the AWS Agent Toolkit rules, and `scripts/setup-aws-agent-toolkit.sh` ([guide](docs/AWS_AGENT_TOOLKIT.md)) |
 | `design/` | Design system, component specs, reference index (`design/REFERENCE_INDEX.md`), original concept mockups and implementation captures |
 
 ## Checks

@@ -43,6 +43,15 @@ def connected() -> bool:
     return bool(c.get("accessToken") or c.get("refreshToken"))
 
 
+def request_scope(scope: str) -> bool:
+    """Ask for an extra scope on the next sign-in (e.g. BigQuery for its MCP server).
+    Returns True when the current token already has it."""
+    extra = conf().setdefault("extraScopes", [])
+    if scope not in extra:
+        extra.append(scope)
+    return scope in (conf().get("scopes") or [])
+
+
 def enabled_services() -> list[str]:
     c = conf()
     if not connected():
@@ -58,7 +67,7 @@ def authorize_url(redirect_uri: str) -> str:
     state = secrets.token_urlsafe(24)
     conf()["state"] = state
     conf()["redirectUri"] = redirect_uri
-    scopes = ["openid", "email"] + [s for svc in SERVICES.values() for s in svc]
+    scopes = ["openid", "email"] + [s for svc in SERVICES.values() for s in svc] + list(conf().get("extraScopes") or [])
     q = {
         "client_id": cid,
         "redirect_uri": redirect_uri,

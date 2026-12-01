@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
@@ -11,7 +12,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from .. import notify, playbooks, sites
 from ..auth import actor, current_user, require_user
 from ..config import settings
-from ..connectors import ensure_directory, github, google, mcp, overview, slack
+from ..connectors import catalog, ensure_directory, github, google, mcp, mcp_oauth, overview, slack
 from ..files import allowed_attachments
 from ..schemas import Attachment, TaskCreate
 from ..store import store
@@ -187,6 +188,25 @@ def google_authorize(request: Request) -> dict:
         raise _bad(e) from e
 
 
+@public.get("/connectors/mcp/oauth/callback")
+async def mcp_oauth_callback(code: str = "", state: str = "", error: str = "", error_description: str = "") -> RedirectResponse:
+    dest = f"{settings.frontend_url.rstrip('/')}/settings/connectors" if settings.frontend_url else "/settings/connectors"
+    if error or not code:
+        reason = (error_description or error or "no_code")[:120]
+        return RedirectResponse(f"{dest}?{urlencode({'mcp': 'error', 'reason': reason})}")
+    try:
+        srv = await mcp_oauth.finish(state, code)
+    except ToolError as e:
+        store.log("warn", "connectors", f"MCP sign-in failed: {e}")
+        return RedirectResponse(f"{dest}?{urlencode({'mcp': 'error', 'reason': str(e)[:120]})}")
+    srv.pop("error", None)
+    await _refresh(srv)
+    store.ensure_tool_info(**mcp.directory_entry(srv))
+    store.log("info", "connectors", f"{srv['name']} connected ({len(srv.get('tools') or [])} tools)")
+    store.save()
+    return RedirectResponse(f"{dest}?{urlencode({'mcp': 'connected', 'name': srv['name']})}")
+
+
 @public.get("/connectors/google/callback")
 async def google_callback(request: Request, code: str = "", state: str = "", error: str = "") -> RedirectResponse:
     dest = f"{settings.frontend_url.rstrip('/')}/settings/connectors" if settings.frontend_url else "/settings/connectors"
@@ -250,7 +270,7 @@ async def connect_slack(body: dict[str, Any], request: Request) -> dict:
 def disconnect(name: str, request: Request) -> dict:
     if name not in ("google", "github", "slack"):
         raise HTTPException(404, "Unknown connector")
-    keep = {"clientId", "clientSecret", "services"} if name == "google" else set()
+    keep = {"clientId", "clientSecret", "services", "extraScopes"} if name == "google" else set()
     store.integrations[name] = {k: v for k, v in (store.integrations.get(name) or {}).items() if k in keep}
     store.log("info", "connectors", f"{name} disconnected", actor(request))
     store.save()
@@ -333,6 +353,75 @@ async def refresh_mcp(sid: str) -> dict:
     await _refresh(srv)
     store.save()
     return mcp.public(srv)
+
+
+# ---------------------------------------------------------------- connector catalog (official MCP servers)
+def _mcp_redirect(request: Request) -> str:
+    return f"{_public_base(request)}/api/connectors/mcp/oauth/callback"
+
+
+@router.get("/connectors/catalog")
+def get_catalog(request: Request) -> dict:
+    ok = mcp.stdio_allowed()
+    added: dict[str, list[str]] = {}
+    for s in mcp.servers():
+        if s.get("preset"):
+            added.setdefault(s["preset"], []).append(s["id"])
+    return {
+        "presets": [{**catalog.public(p, ok), "servers": added.get(p["id"], [])} for p in catalog.PRESETS],
+        "redirectUri": _mcp_redirect(request),
+        "googleConnected": google.connected(),
+    }
+
+
+@router.post("/connectors/catalog/{pid}", status_code=201)
+async def add_from_catalog(pid: str, body: dict[str, Any], request: Request) -> dict:
+    try:
+        built = catalog.build(pid, body.get("method"), body.get("values") or {})
+    except ToolError as e:
+        raise _bad(e) from e
+    if built["transport"] == "stdio" and not mcp.stdio_allowed():
+        raise HTTPException(422, "Local (stdio) servers are disabled on this host. Set NEXORA_MCP_STDIO=1 to allow them.")
+    srv: dict[str, Any] = {"id": secrets.token_hex(4), "enabled": True, "requireApproval": True, "tools": []}
+    _mcp_fields({k: built[k] for k in ("name", "transport", "url", "command", "args", "headers", "env") if k in built}, srv)
+    srv.update({k: built[k] for k in ("preset", "method", "category", "description", "auth", "oauth") if built.get(k)})
+    mcp.servers().append(srv)
+    out: dict[str, Any] = {}
+    if srv.get("auth") == "oauth":
+        try:
+            out["authorizeUrl"] = await mcp_oauth.start(srv, _mcp_redirect(request))
+        except ToolError as e:
+            srv["error"] = str(e)[:300]
+    else:
+        if srv.get("auth") == "google":
+            m = catalog.method(catalog.get(pid), srv.get("method"))
+            if not google.connected() or not google.request_scope(m["scope"]):
+                out["googleReconnect"] = True
+                srv["error"] = "Reconnect Google in Settings → Connectors to grant BigQuery access."
+        if not out.get("googleReconnect"):
+            await _refresh(srv)
+    info = store.ensure_tool_info(**mcp.directory_entry(srv))
+    info.permission = "ask"  # type: ignore[assignment]
+    store.log("info", "connectors", f"Connector added from catalog: {srv['name']}", actor(request))
+    store.save()
+    return {**out, "server": mcp.public(srv)}
+
+
+@router.post("/connectors/mcp/{sid}/authorize")
+async def authorize_mcp(sid: str, request: Request) -> dict:
+    srv = mcp.server(sid)
+    if srv is None:
+        raise HTTPException(404, "MCP server not found")
+    if srv.get("transport") != "http":
+        raise HTTPException(422, "Only remote (http) servers use sign-in")
+    srv["auth"] = "oauth"
+    try:
+        url = await mcp_oauth.start(srv, _mcp_redirect(request))
+    except ToolError as e:
+        srv["error"] = str(e)[:300]
+        store.save()
+        raise _bad(e) from e
+    return {"url": url}
 
 
 @router.delete("/connectors/mcp/{sid}", status_code=204)
