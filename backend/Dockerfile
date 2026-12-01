@@ -15,9 +15,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.txt .
-# Debian's Chromium (driven by the Playwright library) — avoids Playwright's distro-specific dependency installer.
+# Debian's Chromium, driven by the Playwright library (its bundled Node driver needs libatomic1).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends chromium fonts-liberation fonts-noto-color-emoji \
+ && apt-get install -y --no-install-recommends chromium libatomic1 fonts-liberation fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/*
 RUN pip install -r requirements.txt "psycopg[binary]>=3.1"
 
