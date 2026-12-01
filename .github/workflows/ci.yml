@@ -82,6 +82,13 @@ jobs:
             exit 1
           fi
           python3 -c "import json; d=json.load(open('/tmp/open.json')); assert d['title'], d; print('browser ok:', d['title'])"
+      - name: Browser diagnostics (inside the image)
+        if: failure()
+        run: |
+          docker run --rm --entrypoint sh nexora-api:ci -c 'chromium --version; ls -la /usr/bin/chromium*' > /tmp/diag1.txt 2>&1 || true
+          docker run --rm -e DEBUG=pw:browser,pw:protocol:error nexora-api:ci python scripts/browser_check.py > /tmp/diag2.txt 2>&1 || true
+          echo "::error title=chromium::$(tail -c 600 /tmp/diag1.txt | tr '\n' ' ')"
+          echo "::error title=browser_check::$(tail -c 2500 /tmp/diag2.txt | tr '\n' ' ')"
       - name: API logs
         if: always()
         run: docker logs api || true

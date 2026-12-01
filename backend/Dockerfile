@@ -22,6 +22,7 @@ RUN apt-get update \
 RUN pip install -r requirements.txt "psycopg[binary]>=3.1"
 
 COPY app ./app
+COPY scripts ./scripts
 
 # Run unprivileged; /data holds task workspaces, uploads, projects and the JSON state (mount a volume).
 RUN useradd --create-home --uid 10001 nexora \
