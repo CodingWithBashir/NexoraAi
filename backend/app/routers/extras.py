@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 
-from .. import notify, playbooks, sites
+from .. import notify, playbooks, search, sites
 from ..auth import actor, current_user, require_user
 from ..config import settings
 from ..connectors import catalog, ensure_directory, github, google, mcp, mcp_oauth, overview, slack
@@ -432,6 +432,53 @@ def delete_mcp(sid: str) -> None:
     mcp.servers().remove(srv)
     store.tools = [t for t in store.tools if t.id != f"mcp-{sid}"]
     store.save()
+
+
+# ---------------------------------------------------------------- web search engines
+@router.get("/settings/search")
+def get_search() -> dict:
+    return {**search.public(), "chat": (store.preferences.get("search") or {}).get("chat", True) is not False}
+
+
+@router.put("/settings/search")
+def put_search(body: dict[str, Any], request: Request) -> dict:
+    c = store.preferences.setdefault("search", {})
+    if "provider" in body:
+        p = str(body["provider"] or "auto").lower()
+        if p != "auto" and p not in search.ENGINES:
+            raise HTTPException(422, f"Unknown search engine: {p}")
+        c["provider"] = p
+    if isinstance(body.get("keys"), dict):
+        keys = c.setdefault("keys", {})
+        for k, v in body["keys"].items():
+            if k not in search.KEYED or v == "••••":
+                continue
+            if v:
+                keys[k] = str(v).strip()
+            else:
+                keys.pop(k, None)
+    if "searxngUrl" in body:
+        url = str(body["searxngUrl"] or "").strip().rstrip("/")
+        if url and not url.startswith(("http://", "https://")):
+            raise HTTPException(422, "SearXNG URL must start with http:// or https://")
+        c["searxngUrl"] = url
+    if "chat" in body:
+        c["chat"] = bool(body["chat"])
+    store.log("info", "search", "Search settings updated", actor(request))
+    store.save()
+    return get_search()
+
+
+@router.post("/settings/search/test")
+async def test_search(body: dict[str, Any]) -> dict:
+    engine = body.get("engine")
+    if engine and engine not in search.ENGINES:
+        raise HTTPException(422, f"Unknown search engine: {engine}")
+    try:
+        results, used, notes = await search.search(str(body.get("query") or "latest AI news"), 5, [engine] if engine else None)
+    except ToolError as e:
+        return {"ok": False, "error": str(e), "results": []}
+    return {"ok": True, "engine": used, "notes": notes, "results": results}
 
 
 # ---------------------------------------------------------------- notification channels

@@ -3,25 +3,85 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import time
 from datetime import datetime
+from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..auth import current_user, require_user
+from ..config import settings
 from ..documents import DocumentError, extract_text
 from ..events import sse
 from ..files import allowed_attachments, resolve
 from ..knowledge import get_index
 from ..llm.provider import get_provider
-from ..schemas import Attachment, ChatMessage, ChatSend, Conversation, ConversationCreate, Feedback
+from ..schemas import Attachment, ChatMessage, ChatSend, ChatTool, Conversation, ConversationCreate, Feedback, Source
 from ..store import store
-from ..tools.base import ToolError
+from ..tools.base import ToolContext, ToolError, clip
 
 router = APIRouter(prefix="/api/conversations", tags=["chat"], dependencies=[Depends(require_user)])
 
 SYSTEM = "You are Nexora, a helpful, precise AI assistant. Answer in Markdown. Be concise and honest about uncertainty."
+SEARCH_HINT = (
+    "\n\nYou have live internet access through the web_search and fetch_page tools. Use web_search whenever the answer "
+    "depends on current or specific facts (news, prices, releases, people, events, documentation, anything after your "
+    "training data or that you're unsure of); read a page with fetch_page when snippets aren't enough. Skip tools for "
+    "greetings, opinions, writing and maths. Cite web sources inline as [1], [2]… matching the result numbers. "
+    "Never claim you can't browse. Today's date: {today}."
+)
+MAX_SEARCH_ROUNDS = 4
+SEARCH_WORDS = re.compile(r"\b(latest|news|today|current|price|who|what|when|where|how|search|find|look up|weather|release|version|2\d{3})\b", re.I)
+
+
+def _chat_tools() -> dict[str, Any]:
+    from ..tools.builtin import TOOLS  # noqa: PLC0415
+
+    return {t.name: t for t in TOOLS if t.name in ("web_search", "fetch_page")}
+
+
+def _domain(url: str) -> str:
+    return urlparse(url).netloc.removeprefix("www.")
+
+
+def _add_sources(found: list[Source], items: list[dict]) -> str:
+    """Register new sources; returns the tool output renumbered to the global citation ids."""
+    lines = []
+    for x in items:
+        url = str(x.get("url") or "")
+        if not url.startswith("http"):
+            continue
+        src = next((s for s in found if s.url == url), None)
+        if src is None:
+            src = Source(id=len(found) + 1, title=str(x.get("title") or url)[:200], domain=_domain(url), url=url, snippet=str(x.get("snippet") or "")[:300])
+            found.append(src)
+        lines.append(f"[{src.id}] {src.title}\n{src.url}\n{src.snippet}")
+    return "\n\n".join(lines)
+
+
+async def _run_chat_tool(name: str, args: dict, cid: str, found: list[Source]) -> tuple[str, ChatTool]:
+    tool = _chat_tools().get(name)
+    if tool is None:
+        return f"Unknown tool {name}", ChatTool(kind="think", label=name)
+    if name == "web_search":
+        label = ChatTool(kind="search", label=f"Searched “{str(args.get('query', ''))[:60]}”")
+    else:
+        label = ChatTool(kind="browser", label=f"Read {_domain(str(args.get('url', ''))) or 'page'}")
+    workdir = settings.workspace / "_chat" / cid
+    workdir.mkdir(parents=True, exist_ok=True)
+    try:
+        res = await tool.run(args, ToolContext(task_id=f"chat-{cid}", workdir=workdir))
+    except ToolError as e:
+        return f"Tool error: {e}", label
+    if name == "web_search" and res.sources:
+        return _add_sources(found, res.sources) or res.output, label
+    if res.sources:
+        _add_sources(found, res.sources)
+    return clip(res.output, 7000), label
 
 
 def _get(cid: str, request: Request) -> Conversation:
@@ -56,6 +116,28 @@ def _knowledge_context(query: str, user: str | None = None) -> str:
         return ""
     body = "\n\n".join(f"[K{i + 1}] {h.source}: {h.text[:1200]}" for i, h in enumerate(hits))
     return f"Knowledge base passages (the user's own documents). Cite them as [K1], [K2]… when you use them:\n\n{body}"
+
+
+def _search_on() -> bool:
+    return (store.preferences.get("search") or {}).get("chat", True) is not False
+
+
+def _looks_like_search(text: str) -> bool:
+    t = text.strip()
+    return len(t.split()) >= 3 and (t.endswith("?") or bool(SEARCH_WORDS.search(t)))
+
+
+def _demo_search_reply(question: str, found: list[Source], out: str) -> str:
+    if not found:
+        return (
+            f"I searched the web for *{question.strip()[:120]}* but got nothing back: {out[:300]}\n\nConnect a model in **Settings → Models** for full answers."
+        )
+    items = "\n".join(f"{s.id}. [{s.title}]({s.url}) — {s.snippet[:160]}" for s in found[:6])
+    return (
+        f"Here's what I found on the web for *{question.strip()[:120]}*:\n\n{items}\n\n"
+        "I'm in **demo mode**, so I can search but not write a real answer yet. Connect a model in **Settings → Models** "
+        "and I'll read these sources and answer with citations."
+    )
 
 
 def _hm() -> str:
@@ -130,15 +212,62 @@ async def send_message(cid: str, body: ChatSend, request: Request) -> StreamingR
         yield sse("start", reply.dump())
         started = time.monotonic()
         first_token: float | None = None
+        found: list[Source] = []
+        final: str | None = None
         try:
-            async for delta in provider.stream_chat(history):
-                if first_token is None:
-                    first_token = time.monotonic()
-                reply.content += delta
-                yield sse("delta", {"text": delta})
+            if body.web_search and _search_on() and provider.name != "demo":
+                msgs = [dict(m) for m in history]
+                msgs[0]["content"] += SEARCH_HINT.format(today=datetime.now().strftime("%A, %d %B %Y"))
+                schemas = [t.schema() for t in _chat_tools().values()]
+                try:
+                    for rnd in range(MAX_SEARCH_ROUNDS + 1):
+                        if rnd == MAX_SEARCH_ROUNDS:
+                            msgs.append({"role": "user", "content": "Answer now from the results above, without calling more tools."})
+                        turn = await provider.step(msgs, schemas)
+                        if not turn.tool_calls or rnd == MAX_SEARCH_ROUNDS:
+                            final = turn.content or ""
+                            break
+                        calls = turn.tool_calls[:3]
+                        msgs.append(
+                            {
+                                "role": "assistant",
+                                "content": turn.content or None,
+                                "tool_calls": [
+                                    {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.arguments)}} for c in calls
+                                ],
+                            }
+                        )
+                        for call in calls:
+                            out, chip = await _run_chat_tool(call.name, call.arguments, cid, found)
+                            reply.tools = [*(reply.tools or []), chip]
+                            yield sse("tool", chip.dump())
+                            msgs.append({"role": "tool", "tool_call_id": call.id, "content": out})
+                except Exception as e:  # noqa: BLE001 — model without tool support: answer without search
+                    store.log("warn", "chat", f"web search unavailable for this model ({str(e)[:160]}); answering without it", cid)
+                    final = None
+            elif body.web_search and _search_on() and provider.name == "demo" and not kb and not body.attachments and _looks_like_search(body.content):
+                out, chip = await _run_chat_tool("web_search", {"query": body.content[:200]}, cid, found)
+                reply.tools = [chip]
+                yield sse("tool", chip.dump())
+                final = _demo_search_reply(body.content, found, out)
+            if final is not None:
+                first_token = time.monotonic()
+                for tok in re.findall(r"\S+\s*|\s+", final):
+                    reply.content += tok
+                    yield sse("delta", {"text": tok})
+                    await asyncio.sleep(0.004)
+            else:
+                async for delta in provider.stream_chat(history):
+                    if first_token is None:
+                        first_token = time.monotonic()
+                    reply.content += delta
+                    yield sse("delta", {"text": delta})
         except Exception as e:  # noqa: BLE001 — report to client, keep partial text
             store.log("error", "chat", f"stream failed: {e}", cid)
             yield sse("error", {"message": str(e)[:300]})
+        if found:
+            cited = {int(n) for n in re.findall(r"\[(\d+)\]", reply.content)}
+            reply.sources = [s for s in found if s.id in cited] or found[:6]
         reply.streaming = None
         reply.thought_for = max(1, round((first_token or time.monotonic()) - started)) if first_token else None
         c.messages.append(reply)

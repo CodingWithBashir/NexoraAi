@@ -72,7 +72,7 @@ async function submit(p: ComposerPayload) {
       c = await chat.create(settings.modelName(p.model))
       router.replace(`/chat/${c.id}`)
     }
-    await chat.send(c.id, p.text, p.attachments, p.model)
+    await chat.send(c.id, p.text, p.attachments, p.model, p.webSearch)
   } catch (e) {
     useUi().toast(e instanceof Error ? e.message : String(e), 'error')
   }

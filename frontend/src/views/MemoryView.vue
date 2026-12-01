@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { Brain, Plus, Search, X, Database, FileText, Layers, Clock, Globe, Folder, GitBranch, RefreshCw, Upload, Trash2, Sparkles, StickyNote, LoaderCircle, Quote } from 'lucide-vue-next'
+import { Brain, Plus, Search, X, Database, FileText, Layers, Clock, Globe, Folder, GitBranch, RefreshCw, Upload, Trash2, Info, StickyNote, LoaderCircle, Quote } from 'lucide-vue-next'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import NxTabs from '@/components/ui/NxTabs.vue'
 import NxToggle from '@/components/ui/NxToggle.vue'
@@ -194,7 +194,7 @@ const srcIcon: Record<string, unknown> = { Folder, Website: Globe, PDF: FileText
                 <div v-for="c in catShare" :key="c.l" class="u-row">
                   <span class="u-l">{{ c.l }}</span><NxProgress :value="c.v" tone="gradient" /><span class="faint tabular">{{ c.v }}%</span>
                 </div>
-                <p class="faint note"><Sparkles />{{ settings.memorySettings.autoLearn ? 'Nexora learns from what you write in tasks and never stores secrets or passwords.' : 'Auto-learn is off: only memories you add are kept.' }}</p>
+                <p class="faint note"><Info />{{ settings.memorySettings.autoLearn ? 'Nexora learns from what you write in tasks and never stores secrets or passwords.' : 'Auto-learn is off: only memories you add are kept.' }}</p>
               </div>
             </section>
           </div>

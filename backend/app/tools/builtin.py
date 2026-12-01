@@ -158,53 +158,17 @@ async def _http_request(args: dict[str, Any], ctx: ToolContext) -> ToolResult:  
     return ToolResult(output=f"HTTP {r.status_code}\n{body}", detail=f"{method} {url}", ok=r.status_code < 400)
 
 
-def parse_ddg(raw: str, limit: int = 8) -> list[dict[str, str]]:
-    """Results from DuckDuckGo's no-JS HTML page."""
-    from urllib.parse import parse_qs, unquote, urlparse  # noqa: PLC0415
-
-    out: list[dict[str, str]] = []
-    blocks = re.split(r'<div[^>]+class="[^"]*\bresult\b', raw)[1:]
-    for blk in blocks:
-        m = re.search(r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S)
-        if not m:
-            continue
-        href = html.unescape(m.group(1))
-        if "duckduckgo.com/l/" in href:
-            q = parse_qs(urlparse(href if href.startswith("http") else "https:" + href).query)
-            href = unquote(q.get("uddg", [href])[0])
-        if "duckduckgo.com/y.js" in href or not href.startswith("http"):
-            continue  # ads / internal links
-        sn = re.search(r'class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|td)>', blk, re.S)
-        clean = lambda t: html.unescape(re.sub(r"<[^>]+>", "", t)).strip()  # noqa: E731
-        out.append({"title": clean(m.group(2)), "url": href, "snippet": clean(sn.group(1)) if sn else ""})
-        if len(out) >= limit:
-            break
-    return out
-
-
 async def _web_search(args: dict[str, Any], ctx: ToolContext) -> ToolResult:  # noqa: ARG001
+    from .. import search  # noqa: PLC0415 — search reads the store
+
     query = str(args.get("query", "")).strip()
-    if not query:
-        raise ToolError("Empty query")
-    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) NexoraAgent/0.2"}
-    async with httpx.AsyncClient(timeout=settings.http_timeout, headers=headers, follow_redirects=True) as c:
-        try:
-            if settings.search_url:
-                r = await c.get(f"{settings.search_url}/search", params={"q": query, "format": "json"})
-                r.raise_for_status()
-                results = [{"title": x.get("title", ""), "url": x.get("url", ""), "snippet": x.get("content", "")} for x in r.json().get("results", [])[:8]]
-            else:
-                r = await c.post("https://html.duckduckgo.com/html/", data={"q": query})
-                r.raise_for_status()
-                results = parse_ddg(r.text)
-        except httpx.HTTPError as e:
-            raise ToolError(
-                f"Search failed ({type(e).__name__}). Set NEXORA_SEARCH_URL to a SearXNG instance, or use fetch_page/browser_open with a known URL."
-            ) from e
-    if not results:
-        return ToolResult(output="No results", detail=query)
+    try:
+        n = max(1, min(int(args.get("max_results") or 8), 10))
+    except (TypeError, ValueError):
+        n = 8
+    results, engine, _ = await search.search(query, n)
     lines = [f"[{i + 1}] {x['title']}\n{x['url']}\n{x['snippet']}" for i, x in enumerate(results)]
-    return ToolResult(output="\n\n".join(lines), detail=query, sources=results)
+    return ToolResult(output="\n\n".join(lines), detail=f"{query} · {engine}", sources=results)
 
 
 # --------------------------------------------------------------------------- browser
@@ -423,8 +387,15 @@ TOOLS: list[Tool] = [
         "t2",
         "search",
         "Searching",
-        "Search the web and return ranked results with snippets.",
-        {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+        "Search the web for current information (news, prices, docs, facts after your training data). Returns ranked results with URLs and snippets; read promising pages with fetch_page.",
+        {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query, like you'd type into a search engine"},
+                "max_results": {"type": "integer", "description": "1-10, default 8"},
+            },
+            "required": ["query"],
+        },
         _web_search,
         summarize=lambda a: str(a.get("query", "")),
     ),

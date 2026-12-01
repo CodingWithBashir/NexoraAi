@@ -33,6 +33,7 @@ The frontend also works without the backend. It falls back to labelled sample da
 - **Slides, charts and documents**: the agent builds PowerPoint decks, charts and Word/PDF reports. Decks, PDFs, sheets and web pages preview right in the app.
 - **Websites**: the agent builds a site and publishes it (after your approval) to a shareable link. Manage your sites under **Sites**.
 - **Connectors**: Gmail, Google Drive/Docs, Calendar, GitHub, Slack and any MCP server become agent tools. Anything that sends or creates something asks first.
+- **Web search everywhere**: chat, agent tasks and research search the web and cite sources. Add a free Tavily, Brave, Serper or Exa key in **Settings → Web search**; without a key Nexora falls back to DuckDuckGo, then Wikipedia.
 - **App catalog**: one-click connections to the official MCP servers of 25 apps. Most use "Sign in" (MCP OAuth 2.1 with automatic client registration and PKCE); the rest take an API key or a local CLI login. The apps are Notion, Linear, Jira and Confluence, Asana, ClickUp, monday.com, Airtable, HubSpot, Figma, Canva, GitHub, Vercel, Supabase, Neon, Cloudflare, Netlify, Railway, Render, AWS, Hugging Face, Stripe, MongoDB, Snowflake, BigQuery and Databricks.
 - **Playbooks**: reusable recipes with fill-in blanks (pitch deck, landing page, market report, weekly brief, GitHub triage…). Save any task as a playbook.
 - **Memory that learns**: after each task Nexora remembers durable facts about you (it never stores credentials). You can review, edit or turn it off.

@@ -62,20 +62,21 @@ export const useChat = defineStore('chat', () => {
     return c
   }
 
-  async function sendOnline(c: Conversation, text: string, attachments: ChatMessage['attachments'], model?: string) {
+  async function sendOnline(c: Conversation, text: string, attachments: ChatMessage['attachments'], model?: string, webSearch = true) {
     streaming.value = true
     abort = new AbortController()
     let reply: ChatMessage | undefined
     try {
       await postStream(
         `/conversations/${c.id}/messages`,
-        { content: text, attachments, model },
+        { content: text, attachments, model, webSearch },
         (event, data) => {
           if (event === 'user') c.messages.push(data)
           else if (event === 'start') {
             c.messages.push(data)
             reply = c.messages[c.messages.length - 1]
-          } else if (event === 'delta' && reply) reply.content += data.text
+          } else if (event === 'tool' && reply) reply.tools = [...(reply.tools ?? []), data]
+          else if (event === 'delta' && reply) reply.content += data.text
           else if (event === 'done' && reply) Object.assign(reply, data, { streaming: false })
           else if (event === 'error') useUi().toast(data.message, 'error')
         },
@@ -91,10 +92,10 @@ export const useChat = defineStore('chat', () => {
     }
   }
 
-  async function send(convId: string, text: string, attachments: ChatMessage['attachments'] = [], model?: string) {
+  async function send(convId: string, text: string, attachments: ChatMessage['attachments'] = [], model?: string, webSearch = true) {
     const c = byId(convId)
     if (!c) return
-    if (online()) return sendOnline(c, text, attachments, model)
+    if (online()) return sendOnline(c, text, attachments, model, webSearch)
     if (c.messages.length === 0) c.title = text.length > 42 ? text.slice(0, 40) + '…' : text
     c.messages.push({ id: 'u' + Date.now(), role: 'user', content: text, createdAt: 'now', attachments })
     const reply: ChatMessage = {

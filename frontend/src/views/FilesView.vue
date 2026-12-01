@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Search, LayoutGrid, List, Upload, ChevronRight, Star, Download, ExternalLink, Sparkles, X, HardDrive, Clock, Bot, Trash2, LoaderCircle } from 'lucide-vue-next'
+import { Search, LayoutGrid, List, Upload, ChevronRight, Star, Download, ExternalLink, MessageSquare, X, HardDrive, Clock, Bot, Trash2, LoaderCircle } from 'lucide-vue-next'
 import FileIcon from '@/components/ui/FileIcon.vue'
 import FilePreview from '@/components/agent/FilePreview.vue'
 import LiveFilePreview from '@/components/agent/LiveFilePreview.vue'
@@ -201,7 +201,7 @@ function askAbout(f: Item) {
       <div class="p-body"><LiveFilePreview v-if="live && selected.stored" :file-id="selected.id" /><FilePreview v-else :file="selected" /></div>
       <footer class="p-foot">
         <RouterLink v-if="selected.source.startsWith('Task ')" :to="`/tasks/${selected.source.slice(5)}`" class="btn btn-ghost"><Bot />Open task</RouterLink>
-        <button class="btn btn-secondary" style="flex: 1" @click="askAbout(selected)"><Sparkles />Ask Nexora about this file</button>
+        <button class="btn btn-secondary" style="flex: 1" @click="askAbout(selected)"><MessageSquare />Ask Nexora about this file</button>
       </footer>
     </aside>
   </div>

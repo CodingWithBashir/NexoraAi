@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Mail, KeyRound, Github, ArrowRight, Sparkles } from 'lucide-vue-next'
+import { Mail, KeyRound, Github, ArrowRight } from 'lucide-vue-next'
 import NxLogo from '@/components/ui/NxLogo.vue'
 import { useAuth } from '@/stores/auth'
 
@@ -80,7 +80,7 @@ async function submit() {
 
       <div class="or"><span>or</span></div>
       <button class="btn btn-secondary" @click="auth.oauth('github').catch((e) => (error = e.message))"><Github />Continue with GitHub</button>
-      <p class="faint foot"><Sparkles :size="12" /> Accounts are provided by Supabase Auth.</p>
+      <p class="faint foot">Accounts are provided by Supabase Auth.</p>
     </section>
   </main>
 </template>

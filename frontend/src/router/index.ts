@@ -30,6 +30,7 @@ const routes: RouteRecordRaw[] = [
       { path: '', redirect: '/settings/general' },
       { path: 'general', name: 'settings-general', component: () => import('@/views/settings/GeneralSettings.vue'), meta: { title: 'General' } },
       { path: 'models', name: 'settings-models', component: () => import('@/views/settings/ModelSettings.vue'), meta: { title: 'Models' } },
+      { path: 'search', name: 'settings-search', component: () => import('@/views/settings/SearchSettings.vue'), meta: { title: 'Web search' } },
       { path: 'connectors', name: 'settings-connectors', component: () => import('@/views/settings/ConnectorsSettings.vue'), meta: { title: 'Connectors' } },
       { path: 'notifications', name: 'settings-notifications', component: () => import('@/views/settings/NotificationSettings.vue'), meta: { title: 'Notifications' } },
       { path: 'security', name: 'settings-security', component: () => import('@/views/settings/SecuritySettings.vue'), meta: { title: 'Security' } },

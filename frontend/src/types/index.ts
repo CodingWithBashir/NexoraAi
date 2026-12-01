@@ -110,6 +110,7 @@ export interface ChatMessage {
   attachments?: Attachment[]
   streaming?: boolean
   feedback?: 'up' | 'down'
+  sources?: { id: number; title: string; domain: string; url: string; snippet?: string }[]
 }
 
 export interface Conversation {

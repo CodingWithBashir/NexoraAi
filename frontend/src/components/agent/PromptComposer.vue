@@ -15,6 +15,7 @@ export interface ComposerPayload {
   agent: boolean
   mode: string
   attachments: Attachment[]
+  webSearch: boolean
 }
 
 const props = withDefaults(
@@ -35,6 +36,8 @@ const uploading = computed(() => attachments.value.some((a) => a.uploading))
 const ta = ref<HTMLTextAreaElement>()
 const fileInput = ref<HTMLInputElement>()
 const activeMode = ref(props.mode ?? 'auto')
+const webSearch = ref(localStorage.getItem('nx.webSearch') !== '0')
+watch(webSearch, (v) => localStorage.setItem('nx.webSearch', v ? '1' : '0'))
 
 function resize() {
   const el = ta.value
@@ -48,7 +51,7 @@ function submit() {
   if (props.streaming) return emit('stop')
   if (!text.value.trim() || uploading.value) return
   stopVoice()
-  emit('submit', { text: text.value.trim(), model: model.value, agent: agent.value, mode: activeMode.value, attachments: attachments.value.map(({ uploading: _u, ...a }) => a) })
+  emit('submit', { text: text.value.trim(), model: model.value, agent: agent.value, mode: activeMode.value, attachments: attachments.value.map(({ uploading: _u, ...a }) => a), webSearch: webSearch.value })
   text.value = ''
   attachments.value = []
 }
@@ -158,6 +161,9 @@ defineExpose({ focus: () => ta.value?.focus() })
       </div>
       <button v-if="showAgent" type="button" class="pill-btn" :class="{ on: agent }" :aria-pressed="agent" title="Agent mode runs the request as an autonomous task" @click="agent = !agent">
         <Bot />Agent
+      </button>
+      <button v-if="showAgent && !agent" type="button" class="pill-btn" :class="{ on: webSearch }" :aria-pressed="webSearch" title="Let Nexora search the web and read pages before answering" @click="webSearch = !webSearch">
+        <Globe />Search
       </button>
       <span v-if="activeMode !== 'auto'" class="pill pill-accent">{{ modeList.find((m) => m.id === activeMode)?.label }}</span>
       <span class="spacer" />

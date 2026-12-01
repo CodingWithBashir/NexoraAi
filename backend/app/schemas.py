@@ -167,6 +167,7 @@ class ChatMessage(Model):
     attachments: list[Attachment] | None = None
     streaming: bool | None = None
     feedback: Literal["up", "down"] | None = None
+    sources: list[Source] | None = None
 
 
 class Conversation(Model):
@@ -184,6 +185,7 @@ class ChatSend(Model):
     content: str = Field(min_length=1, max_length=50_000)
     model: str | None = None
     attachments: list[Attachment] = Field(default_factory=list)
+    web_search: bool = True  # let the model search the web / read pages before answering
 
 
 class ConversationCreate(Model):

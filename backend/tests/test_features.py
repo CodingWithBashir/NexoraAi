@@ -17,8 +17,9 @@ from app.agent import runtime as rt_mod
 from app.automations import next_run, parse_trigger, tick
 from app.config import settings
 from app.llm.provider import OpenAICompatibleProvider
+from app.search import parse_ddg
 from app.store import store
-from app.tools.builtin import docker_wrap, parse_ddg
+from app.tools.builtin import docker_wrap
 
 
 async def wait_for(client, tid, statuses, limit=10.0):

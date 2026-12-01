@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Files, Search, GitBranch, Play, Bug, ChevronRight, ChevronDown, X, Plus, Trash2, SplitSquareHorizontal,
-  Sparkles, ArrowLeft, Check, Circle, TriangleAlert, Ellipsis, Send, PanelRight, PanelBottom, Server, Save, FilePlus, LoaderCircle, ExternalLink,
+  Bot, ArrowLeft, Check, Circle, TriangleAlert, Ellipsis, Send, PanelRight, PanelBottom, Server, Save, FilePlus, LoaderCircle, ExternalLink,
 } from 'lucide-vue-next'
 import FileIcon from '@/components/ui/FileIcon.vue'
 import NxLogo from '@/components/ui/NxLogo.vue'
@@ -381,7 +381,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
       <button class="icon-btn" :class="{ active: activity === 'git' }" title="Source control" aria-label="Source control" @click="pickActivity('git')"><GitBranch /><span v-if="!live" class="ab-badge">2</span><span v-else-if="openTabs.filter(dirty).length" class="ab-badge">{{ openTabs.filter(dirty).length }}</span></button>
       <button class="icon-btn" :class="{ active: activity === 'run' }" title="Run & debug" aria-label="Run and debug" @click="pickActivity('run')"><Bug /></button>
       <span class="spacer" />
-      <button class="icon-btn" :class="{ active: aiOpen }" title="Nexora assistant" aria-label="Toggle assistant" @click="aiOpen = !aiOpen"><Sparkles /></button>
+      <button class="icon-btn" :class="{ active: aiOpen }" title="Nexora assistant" aria-label="Toggle assistant" @click="aiOpen = !aiOpen"><Bot /></button>
     </nav>
 
     <!-- Explorer -->

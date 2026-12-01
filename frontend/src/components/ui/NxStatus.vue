@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { CircleCheck, CircleX, CircleDashed, LoaderCircle, TriangleAlert, Pause, Clock, Sparkles } from 'lucide-vue-next'
+import { CircleCheck, CircleX, CircleDashed, LoaderCircle, TriangleAlert, Pause, Clock, ListChecks } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{ status: string; variant?: 'icon' | 'pill' }>(), { variant: 'icon' })
 
 const map: Record<string, { label: string; tone: string; icon: unknown; spin?: boolean }> = {
   running: { label: 'Running', tone: 'accent', icon: LoaderCircle, spin: true },
-  planning: { label: 'Planning', tone: 'accent', icon: Sparkles },
+  planning: { label: 'Planning', tone: 'accent', icon: ListChecks },
   awaiting_approval: { label: 'Needs approval', tone: 'warning', icon: TriangleAlert },
   completed: { label: 'Completed', tone: 'success', icon: CircleCheck },
   success: { label: 'Success', tone: 'success', icon: CircleCheck },

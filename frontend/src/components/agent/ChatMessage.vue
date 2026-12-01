@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ChevronRight, Copy, ThumbsUp, ThumbsDown, RotateCcw, Check, Sparkles } from 'lucide-vue-next'
+import { ChevronRight, Copy, ThumbsUp, ThumbsDown, RotateCcw, Check } from 'lucide-vue-next'
 import type { ChatMessage } from '@/types'
 import MarkdownView from './MarkdownView.vue'
 import ToolIcon from '@/components/ui/ToolIcon.vue'
@@ -35,7 +35,6 @@ function copy() {
       <div class="body">
         <div v-if="message.thoughtFor || message.tools?.length" class="meta-row">
           <button v-if="message.thoughtFor" class="thought" :class="{ open: showThought }" @click="showThought = !showThought">
-            <Sparkles class="s" />
             <span v-if="message.streaming && !message.content" class="shimmer-text">Thinking…</span>
             <span v-else>Thought for {{ message.thoughtFor }}s</span>
             <ChevronRight class="chev" />
@@ -43,10 +42,18 @@ function copy() {
           <span v-for="t in message.tools" :key="t.label" class="tool-chip"><ToolIcon :kind="t.kind" />{{ t.label }}</span>
         </div>
         <div v-if="showThought" class="thought-body muted">
-          Breaking the request into steps, checking memory for preferences (Markdown, executive summary first) and deciding which tools are needed.
+          <template v-if="message.tools?.length">
+            <div v-for="t in message.tools" :key="t.label">{{ t.label }}</div>
+          </template>
+          <template v-else>Answered directly, without tools.</template>
         </div>
         <div v-if="message.streaming && !message.content" class="typing"><span /><span /><span /></div>
         <MarkdownView v-else :source="message.content" :streaming="message.streaming" />
+        <div v-if="message.sources?.length && !message.streaming" class="sources" aria-label="Sources">
+          <a v-for="s in message.sources" :key="s.id" class="src" :href="s.url" target="_blank" rel="noopener noreferrer" :title="s.snippet || s.title">
+            <span class="n">{{ s.id }}</span><span class="t truncate">{{ s.title }}</span><span class="d">{{ s.domain }}</span>
+          </a>
+        </div>
         <div v-if="!message.streaming" class="actions">
           <button class="icon-btn icon-btn-sm" :title="copied ? 'Copied' : 'Copy'" aria-label="Copy" @click="copy"><Check v-if="copied" /><Copy v-else /></button>
           <button class="icon-btn icon-btn-sm" :class="{ active: message.feedback === 'up' }" title="Good response" aria-label="Good response" @click="rate('up')"><ThumbsUp /></button>
@@ -137,8 +144,47 @@ function copy() {
   width: 13px;
   height: 13px;
 }
-.thought .s {
+.sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.src {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 280px;
+  height: 26px;
+  padding: 0 10px 0 4px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-hover);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+.src:hover {
+  border-color: var(--border);
+  color: var(--text);
+}
+.src .n {
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  border-radius: var(--r-full);
+  background: var(--accent-soft);
   color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.src .t {
+  min-width: 0;
+}
+.src .d {
+  flex: none;
+  color: var(--text-muted);
 }
 .thought:hover {
   color: var(--text);

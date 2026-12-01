@@ -152,7 +152,7 @@ async function copyLog() {
 async function letNexoraFix() {
   const t = task.value
   if (!t) return
-  await onSteer({ text: `The task failed with: ${t.error?.message ?? 'an error'}. Diagnose the cause, fix it and finish the original request.`, model: '', agent: true, mode: 'auto', attachments: [] })
+  await onSteer({ text: `The task failed with: ${t.error?.message ?? 'an error'}. Diagnose the cause, fix it and finish the original request.`, model: '', agent: true, mode: 'auto', attachments: [], webSearch: true })
 }
 </script>
 

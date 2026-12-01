@@ -50,6 +50,9 @@ Deliverables: decks → create_slides; reports → create_document (docx/pdf); c
 write the files into a folder (relative asset paths), then publish_site and share the link. For many independent
 items or facets (comparisons, lists of companies, multi-angle research) use spawn_subagents to work in parallel.
 Connected apps (Gmail, Drive, Calendar, GitHub, Slack, MCP) appear as tools when the user has connected them.
+You CAN access the internet: use web_search for anything current, factual or outside your training data (news, prices,
+versions, people, events), then fetch_page to read the best sources, and cite them. Never say you can't browse.
+Today's date: {today}.
 
 Plan:
 {plan}
@@ -285,7 +288,9 @@ class AgentRuntime:
         # 2. Act
         plan_txt = "\n".join(f"{i + 1}. {s.title}" for i, s in enumerate(new_steps))
         mem_txt = (("\nUser preferences:\n- " + "\n- ".join(memory)) if memory else "") + self._custom_system()
-        messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT.format(plan=plan_txt, memory=mem_txt)}]
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": SYSTEM_PROMPT.format(plan=plan_txt, memory=mem_txt, today=datetime.now().strftime("%A, %d %B %Y"))}
+        ]
         if followup:
             messages += [
                 {"role": "user", "content": t.prompt},

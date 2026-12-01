@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronDown, Check, Zap, Sparkles, Brain, Lock, SlidersHorizontal } from 'lucide-vue-next'
+import { ChevronDown, Check, Zap, Scale, Brain, Lock, SlidersHorizontal } from 'lucide-vue-next'
 import { useSettings } from '@/stores/settings'
 
 const model = defineModel<string>({ required: true })
@@ -11,7 +11,7 @@ const router = useRouter()
 const open = ref(false)
 const root = ref<HTMLElement>()
 const current = computed(() => settings.models.find((m) => m.id === model.value) ?? settings.models[0])
-const tierIcon = { fast: Zap, balanced: Sparkles, reasoning: Brain, local: Lock }
+const tierIcon = { fast: Zap, balanced: Scale, reasoning: Brain, local: Lock }
 
 const close = (e: MouseEvent) => {
   if (!root.value?.contains(e.target as Node)) open.value = false

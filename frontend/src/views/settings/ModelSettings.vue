@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { Zap, Sparkles, Brain, Lock, Check, Plus, KeyRound, PlugZap, CircleCheck, CircleX, LoaderCircle, Coins } from 'lucide-vue-next'
+import { Zap, Scale, Brain, Lock, Check, Plus, KeyRound, PlugZap, CircleCheck, CircleX, LoaderCircle, Coins } from 'lucide-vue-next'
 import NxToggle from '@/components/ui/NxToggle.vue'
 import NxProgress from '@/components/ui/NxProgress.vue'
 import { useSettings } from '@/stores/settings'
@@ -11,7 +11,7 @@ import { api } from '@/api/client'
 
 const s = useSettings()
 const ui = useUi()
-const tierIcon = { fast: Zap, balanced: Sparkles, reasoning: Brain, local: Lock }
+const tierIcon = { fast: Zap, balanced: Scale, reasoning: Brain, local: Lock }
 const tierLabel = { fast: 'Fast', balanced: 'Balanced', reasoning: 'Reasoning', local: 'Local' }
 const configId = ref('nexora-pro')
 const configModel = computed(() => s.models.find((m) => m.id === configId.value))
