@@ -11,3 +11,7 @@ PyJWT[crypto]>=2.8
 playwright>=1.45
 # Postgres persistence (optional; only needed with NEXORA_DATABASE_URL)
 # psycopg[binary]>=3.1
+# Deliverables: slide decks, charts, PDF reports
+python-pptx>=1.0
+matplotlib>=3.8
+fpdf2>=2.7

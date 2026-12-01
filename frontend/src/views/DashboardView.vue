@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Telescope, Code2, ChartNoAxesColumn, Globe, FileText, ArrowRight, TriangleAlert, Cpu, HardDrive, Boxes, ChevronRight } from 'lucide-vue-next'
+import { Telescope, Code2, ChartNoAxesColumn, Globe, FileText, Network, Presentation, Rocket, BookMarked, ArrowRight, TriangleAlert, Cpu, HardDrive, Boxes, ChevronRight } from 'lucide-vue-next'
 import PromptComposer, { type ComposerPayload } from '@/components/agent/PromptComposer.vue'
 import NxStatus from '@/components/ui/NxStatus.vue'
 import NxProgress from '@/components/ui/NxProgress.vue'
@@ -28,13 +28,16 @@ const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Go
 
 const caps = [
   { label: 'Deep research', icon: Telescope, prompt: 'Research the latest developments in ' },
+  { label: 'Wide research', icon: Network, prompt: 'Wide research: ' },
+  { label: 'Slides', icon: Presentation, prompt: 'Make a pitch deck about ' },
+  { label: 'Website', icon: Rocket, prompt: 'Build a landing page website for ' },
   { label: 'Build an app', icon: Code2, prompt: 'Build a small web app that ' },
-  { label: 'Analyze data', icon: ChartNoAxesColumn, prompt: 'Analyze the attached spreadsheet and ' },
+  { label: 'Analyze data', icon: ChartNoAxesColumn, prompt: 'Analyze the attached spreadsheet and chart ' },
   { label: 'Browse the web', icon: Globe, prompt: 'Go to the website and ' },
-  { label: 'Write a document', icon: FileText, prompt: 'Write a one-page brief about ' },
+  { label: 'Write a document', icon: FileText, prompt: 'Write a one-page brief (DOCX) about ' },
 ]
 
-const activeTasks = computed(() => tasks.items.filter((t) => ['running', 'planning', 'awaiting_approval'].includes(t.status)))
+const activeTasks = computed(() => tasks.top.filter((t) => ['running', 'planning', 'awaiting_approval'].includes(t.status)))
 const approvals = computed(() => tasks.items.filter((t) => t.status === 'awaiting_approval'))
 const pct = (t: (typeof tasks.items)[number]) => (t.steps.filter((s) => s.status === 'done').length / Math.max(1, t.steps.length)) * 100
 const currentStep = (t: (typeof tasks.items)[number]) => t.steps.find((s) => s.status === 'active')?.title ?? 'Planning…'
@@ -85,7 +88,8 @@ async function submit(p: ComposerPayload) {
   }
 }
 onMounted(() => {
-  if (route.query.compose) composer.value?.focus()
+  if (typeof route.query.prompt === 'string') prompt.value = route.query.prompt
+  if (route.query.compose || route.query.prompt) composer.value?.focus()
 })
 </script>
 
@@ -99,6 +103,7 @@ onMounted(() => {
           <PromptComposer ref="composer" v-model:text="prompt" size="lg" placeholder="Give Nexora a task to work on…" @submit="submit" />
           <div class="caps">
             <button v-for="c in caps" :key="c.label" class="chip" @click="(prompt = c.prompt), composer?.focus()"><component :is="c.icon" />{{ c.label }}</button>
+            <RouterLink to="/playbooks" class="chip"><BookMarked />Playbooks</RouterLink>
           </div>
         </section>
 

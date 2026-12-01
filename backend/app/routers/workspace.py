@@ -41,7 +41,7 @@ def update_model(model_id: str, body: dict[str, Any]) -> dict:
     return m.dump()
 
 
-PREF_KEYS = {"defaultModel", "modelConfig", "sitePermissions", "browser", "security", "general", "budget"}
+PREF_KEYS = {"defaultModel", "modelConfig", "sitePermissions", "browser", "security", "general", "budget", "memorySettings"}
 
 
 @router.get("/preferences")

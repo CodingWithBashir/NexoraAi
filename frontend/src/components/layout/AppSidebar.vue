@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  House, MessageSquare, ListTodo, Globe, Telescope, FolderOpen, FolderGit2, Brain, Wrench, Workflow,
+  House, MessageSquare, ListTodo, Globe, Telescope, FolderOpen, FolderGit2, Brain, Wrench, Workflow, BookMarked, Rocket,
   Settings, Search, Bell, Sun, Moon, SquarePen, PanelLeftClose, PanelLeft, ChevronDown, X, LogOut,
 } from 'lucide-vue-next'
 import NxLogo from '@/components/ui/NxLogo.vue'
@@ -22,7 +22,7 @@ const router = useRouter()
 
 const unread = computed(() => ui.notifications.filter((n) => !n.read).length)
 const activeCount = computed(() => tasks.active.length)
-const recent = computed(() => tasks.items.slice(0, 5))
+const recent = computed(() => tasks.top.slice(0, 5))
 const auth = useAuth()
 const usage = useUsage()
 const backend = useBackend()
@@ -39,10 +39,12 @@ const primary = computed(() => [
   { to: '/research', label: 'Research', icon: Telescope },
   { to: '/files', label: 'Files', icon: FolderOpen },
   { to: '/projects', label: 'Projects', icon: FolderGit2 },
+  { to: '/sites', label: 'Sites', icon: Rocket },
 ])
 const intelligence = [
   { to: '/memory', label: 'Memory', icon: Brain },
   { to: '/tools', label: 'Tools', icon: Wrench },
+  { to: '/playbooks', label: 'Playbooks', icon: BookMarked },
   { to: '/automations', label: 'Automations', icon: Workflow },
 ]
 

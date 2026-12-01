@@ -1,6 +1,6 @@
 export type TaskStatus = 'planning' | 'running' | 'awaiting_approval' | 'completed' | 'failed' | 'queued' | 'paused'
 export type StepStatus = 'done' | 'active' | 'pending' | 'failed' | 'skipped'
-export type ToolKind = 'browser' | 'terminal' | 'editor' | 'search' | 'file' | 'email' | 'python' | 'think' | 'http'
+export type ToolKind = 'browser' | 'terminal' | 'editor' | 'search' | 'file' | 'email' | 'python' | 'think' | 'http' | 'slides' | 'chart' | 'site' | 'agents' | 'app'
 
 export interface PlanStep {
   id: string
@@ -74,7 +74,14 @@ export interface Task {
   error?: { message: string; detail: string }
   result?: { summary: string; artifacts: { name: string; type: string; size: string }[] }
   live?: boolean
-  kind?: 'task' | 'research' | 'automation'
+  kind?: 'task' | 'research' | 'automation' | 'subagent'
+  /** Sub-agents: the lead task's id. */
+  parentId?: string
+  /** Lead task: ids of the sub-agents it spawned (wide research). */
+  children?: string[]
+  playbookId?: string
+  /** Memory fact ids learned from this task. */
+  learned?: string[]
   thread?: TaskMessage[]
   attachments?: Attachment[]
   sources?: Citation[]
@@ -132,7 +139,7 @@ export interface ModelInfo {
 export interface FileItem {
   id: string
   name: string
-  type: 'folder' | 'pdf' | 'docx' | 'xlsx' | 'png' | 'md' | 'py' | 'csv' | 'json' | 'html' | 'txt'
+  type: 'folder' | 'pdf' | 'docx' | 'pptx' | 'xlsx' | 'png' | 'md' | 'py' | 'csv' | 'json' | 'html' | 'txt'
   size: string
   modified: string
   source: string

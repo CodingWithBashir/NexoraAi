@@ -39,7 +39,7 @@ const order: { status: TaskStatus; label: string }[] = [
 ]
 const groups = computed(() =>
   order
-    .map((g) => ({ ...g, items: tasks.items.filter((t) => t.status === g.status && (filter.value === 'all' || t.status === filter.value)) }))
+    .map((g) => ({ ...g, items: tasks.top.filter((t) => t.status === g.status && (filter.value === 'all' || t.status === filter.value)) }))
     .filter((g) => g.items.length),
 )
 const progress = (t: Task) => `${t.steps.filter((s) => s.status === 'done').length}/${t.steps.length}`

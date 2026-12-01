@@ -54,6 +54,13 @@ export NEXORA_LLM_MODEL=gpt-4o-mini
 | **Accounts** | `NEXORA_AUTH=supabase` verifies Supabase Auth JWTs (HS256 with the project's JWT secret). Every record is scoped to its owner: tasks, chats, uploads, files, knowledge, projects, automations, memory, tool runs and logs. SSE and download links accept `?access_token=`. With the default `none`, the server is single-user. |
 | **Persistence** | A JSON file by default. Set `NEXORA_DATABASE_URL` (for example Supabase's Postgres connection string) to store state in a `nexora_state` table instead. This needs `psycopg[binary]`, which the Docker image includes. |
 | **Code isolation** | `NEXORA_SANDBOX=docker` runs `run_python` and `run_shell` in a throwaway container per call (`--network none`, memory, CPU and PID limits, read-only root, with only the task folder mounted). The default `local` uses a subprocess confined by working directory and timeout, which is **not** a security boundary. |
+| **Wide research (sub-agents)** | The `spawn_subagents` tool (directory `t15`) starts up to `NEXORA_MAX_SUBAGENTS` child tasks (`kind: "subagent"`, `parentId`), at most `NEXORA_SUBAGENT_CONCURRENCY` at a time. Each one has its own workspace and tools but can't spawn further sub-agents. Their files are copied into the lead task under `subagents/NN-title/`, and their sources and token usage roll up into the lead. A prompt starting with "Wide research:" asks the agent to fan out. |
+| **Slides, charts and documents** | `office.py` plus the tools `create_slides` (PPTX via python-pptx, 4 themes and 8 layouts including charts, tables, stats, quotes and images), `create_chart` (PNG/SVG via matplotlib) and `create_document` (DOCX/PDF/MD from Markdown, with embedded images and tables). `GET /files/{id}/preview` returns decks as structured slides (`kind: "slides"`), which the app renders natively, and HTML pages as `kind: "html"`. |
+| **Website publishing** | `publish_site` (directory `t14`; asks for approval) snapshots a folder of the task workspace to `workspace/_sites/<slug>/`. Root-relative asset paths are rewritten, and republishing from the same task updates the site in place. Sites are public at `GET /sites/{slug}/` with no sign-in, served with a `Content-Security-Policy: sandbox …` header so they can't touch the app's origin. SPA fallback is supported. |
+| **Connectors** | Google (Gmail search/read/send, Drive search/read, Docs create, Calendar list/create) via OAuth (`NEXORA_GOOGLE_CLIENT_ID/_SECRET`, or a client saved in the app) or a pasted access token. GitHub (search, read files, list/create issues) and Slack (channels, history, post) use tokens. Any **MCP server** works over Streamable HTTP or stdio (stdio is opt-in with `NEXORA_MCP_STDIO=1` when auth is on). Every connector tool is an agent tool with its own Tools-directory permission, and sending, posting or creating always asks first. Tokens stay server-side. |
+| **Playbooks** | Reusable task recipes (`playbooks.py`): 7 built-ins plus your own, with `{{variable}}` blanks, optional steps and a mode (`task`, `research` or `wide`). `POST /playbooks/{id}/run` fills the blanks (422 lists what's missing). `POST /playbooks/from-task/{id}` saves any task as a playbook. |
+| **Auto-learned memory** | After each top-level task, `agent/memory.py` extracts up to 3 durable facts from what *you* wrote, using the model (or heuristics in demo mode). It dedupes against existing memories, drops anything that looks like a credential, records the fact ids on the task (`learned`) and notifies you. Toggle with `preferences.memorySettings.autoLearn`. |
+| **Email and webhook notifications** | `notify.py` fans out task completed/failed, approval needed, memory learned and site published events. Email goes over SMTP (settings in the app or `NEXORA_SMTP_*`). Webhooks can be generic JSON (HMAC-SHA256 in `X-Nexora-Signature: sha256=…`), Slack or Discord. There is a test endpoint and a delivery log. The agent's `send_email` tool also sends through SMTP when it's configured (after approval). |
 | **Dashboard and search** | `GET /dashboard` returns spend, storage, sandboxes, counts, recent activity and files. `GET /search?q=` searches tasks, chats (including message text), files, projects, automations, memory and the knowledge base. |
 
 ## Configuration
@@ -79,6 +86,12 @@ export NEXORA_LLM_MODEL=gpt-4o-mini
 | `NEXORA_MAX_AGENT_ITERATIONS` | `12` | Tool-calling steps per run |
 | `NEXORA_DEMO_DELAY` | `0.8` | Pause between demo steps, so the UI can be watched |
 | `NEXORA_CORS_ORIGINS` | `*` | Comma-separated allowed origins. Set this to the frontend URL in split deployments. |
+| `NEXORA_PUBLIC_URL` | unset | Public URL of the API (e.g. `https://api.example.com`). Used for published-site links and the Google OAuth redirect URI. Otherwise the `X-Forwarded-*` headers or the request URL are used. |
+| `NEXORA_FRONTEND_URL` | unset | Public URL of the app, for links in emails/webhooks and the post-OAuth redirect (split deployments) |
+| `NEXORA_GOOGLE_CLIENT_ID` / `_SECRET` | unset | Google OAuth web client for Gmail/Drive/Docs/Calendar (can also be set in Settings → Connectors). Authorised redirect URI: `{PUBLIC_URL}/api/connectors/google/callback` |
+| `NEXORA_SMTP_HOST` / `_PORT` / `_USER` / `_PASSWORD` / `_FROM` / `_TLS` | unset / `587` / … / `starttls` | SMTP for email notifications and the `send_email` tool (`_TLS`: `starttls`, `ssl` or `none`) |
+| `NEXORA_MAX_SUBAGENTS` / `NEXORA_SUBAGENT_CONCURRENCY` | `8` / `4` | Wide research limits per `spawn_subagents` call |
+| `NEXORA_MCP_STDIO` | `1` without auth, `0` with auth | Allow MCP servers that run as local commands |
 
 `workspace/`, `data/` and `.env` are git-ignored. Delete `data/state.json` to reset to the seed data.
 
@@ -122,7 +135,11 @@ app/
 | Projects | `GET/POST /projects`, `GET /projects/{id}/tree`, `GET/PUT/DELETE /projects/{id}/files/{path}`, `POST /projects/{id}/exec`, `POST /projects/{id}/agent`, `GET /projects/{id}/changes/{task}`, `POST /projects/{id}/apply/{task}` |
 | Automations | `GET/POST /automations`, `GET/PUT/PATCH/DELETE /automations/{id}`, `POST /automations/{id}/run` |
 | Browser | `GET /browser/status`, `POST /browser/{session}/{action}` |
-| Models and usage | `GET/PUT /llm`, `POST /llm/test`, `GET /models`, `PATCH /models/{id}`, `GET /usage`, `GET/PUT /preferences` |
+| Playbooks | `GET/POST /playbooks`, `PUT/DELETE /playbooks/{id}`, `POST /playbooks/{id}/run`, `POST /playbooks/from-task/{task}` |
+| Sites | `GET /sites`, `DELETE /sites/{id}`; public: `GET /sites/{slug}/{path}` |
+| Connectors | `GET /connectors`, `PUT /connectors/google/client`, `POST /connectors/google/authorize`, `POST /connectors/google/token`, `PUT /connectors/google/services`, `POST /connectors/github`, `POST /connectors/slack`, `DELETE /connectors/{google\|github\|slack}`, `POST /connectors/mcp`, `PUT/DELETE /connectors/mcp/{id}`, `POST /connectors/mcp/{id}/refresh`; public: `GET /connectors/google/callback` |
+| Notifications | `GET /notify`, `PUT /notify/email`, `POST /notify/webhooks`, `PUT/DELETE /notify/webhooks/{id}`, `POST /notify/test` |
+| Models and usage | `GET/PUT /llm`, `POST /llm/test`, `POST /llm/models`, `GET /models`, `PATCH /models/{id}`, `GET /usage`, `GET/PUT /preferences` |
 | Workspace | `GET /dashboard`, `GET /search?q=`, `/tools`, `/tool-runs`, `/memory`, `/notifications`, `/logs`, `/diagnostics` |
 | Streams | `GET /events` (task and notification events, with a 15 s keep-alive) |
-| Public | `GET /health`, `GET /auth/config` |
+| Public | `GET /health`, `GET /auth/config`, `GET /sites/{slug}/…`, `GET /connectors/google/callback` |

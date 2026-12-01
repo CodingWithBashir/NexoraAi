@@ -18,6 +18,8 @@ const routes: RouteRecordRaw[] = [
   { path: '/memory/:tab(overview|facts|knowledge)', name: 'memory', component: () => import('@/views/MemoryView.vue'), meta: { title: 'Memory' } },
   { path: '/tools', redirect: '/tools/directory' },
   { path: '/tools/:tab(directory|history)', name: 'tools', component: () => import('@/views/ToolsView.vue'), meta: { title: 'Tools' } },
+  { path: '/playbooks', name: 'playbooks', component: () => import('@/views/PlaybooksView.vue'), meta: { title: 'Playbooks' } },
+  { path: '/sites', name: 'sites', component: () => import('@/views/SitesView.vue'), meta: { title: 'Sites' } },
   { path: '/automations', name: 'automations', component: () => import('@/views/AutomationsView.vue'), meta: { title: 'Automations' } },
   { path: '/automations/:id', name: 'automation', component: () => import('@/views/AutomationEditorView.vue'), meta: { title: 'Automation' } },
   {
@@ -28,6 +30,8 @@ const routes: RouteRecordRaw[] = [
       { path: '', redirect: '/settings/general' },
       { path: 'general', name: 'settings-general', component: () => import('@/views/settings/GeneralSettings.vue'), meta: { title: 'General' } },
       { path: 'models', name: 'settings-models', component: () => import('@/views/settings/ModelSettings.vue'), meta: { title: 'Models' } },
+      { path: 'connectors', name: 'settings-connectors', component: () => import('@/views/settings/ConnectorsSettings.vue'), meta: { title: 'Connectors' } },
+      { path: 'notifications', name: 'settings-notifications', component: () => import('@/views/settings/NotificationSettings.vue'), meta: { title: 'Notifications' } },
       { path: 'security', name: 'settings-security', component: () => import('@/views/settings/SecuritySettings.vue'), meta: { title: 'Security' } },
       { path: 'permissions', name: 'settings-permissions', component: () => import('@/views/settings/BrowserPermissions.vue'), meta: { title: 'Browser permissions' } },
       { path: 'storage', name: 'settings-storage', component: () => import('@/views/settings/StorageSettings.vue'), meta: { title: 'Storage' } },

@@ -21,7 +21,7 @@ class Model(BaseModel):
 
 TaskStatus = Literal["planning", "running", "awaiting_approval", "completed", "failed", "queued", "paused"]
 StepStatus = Literal["done", "active", "pending", "failed", "skipped"]
-ToolKind = Literal["browser", "terminal", "editor", "search", "file", "email", "python", "think", "http"]
+ToolKind = Literal["browser", "terminal", "editor", "search", "file", "email", "python", "think", "http", "slides", "chart", "site", "agents", "app"]
 Permission = Literal["auto", "ask", "blocked"]
 
 
@@ -121,7 +121,7 @@ class Task(Model):
     error: TaskError | None = None
     result: TaskResult | None = None
     live: bool | None = None
-    kind: Literal["task", "research", "automation"] | None = None
+    kind: Literal["task", "research", "automation", "subagent"] | None = None
     thread: list[TaskMessage] = Field(default_factory=list)
     attachments: list[Attachment] | None = None
     sources: list[Source] | None = None
@@ -129,6 +129,10 @@ class Task(Model):
     share_token: str | None = None
     automation_id: str | None = None
     owner: str | None = None
+    parent_id: str | None = None  # set on sub-agent tasks
+    children: list[str] | None = None  # sub-agent task ids spawned by this task
+    playbook_id: str | None = None
+    learned: list[str] | None = None  # memory fact ids learned from this task
 
 
 class TaskCreate(Model):

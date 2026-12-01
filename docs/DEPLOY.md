@@ -21,7 +21,7 @@ docker compose up --build -d     # → http://localhost:8080
 Build `backend/Dockerfile`. It installs Chromium for the browser tool, runs as a non-root user, honours `$PORT`, and exposes a health check at `/api/health`.
 
 - Mount a persistent volume at **`/data`**, or set `NEXORA_DATABASE_URL` for Postgres. Uploads and workspaces still need the disk.
-- Set the environment variables from `deploy/.env.example`, at least `NEXORA_BEDROCK_*` (or `NEXORA_LLM_*`). Also set **`NEXORA_CORS_ORIGINS=https://<your-app>.vercel.app`**.
+- Set the environment variables from `deploy/.env.example`, at least `NEXORA_BEDROCK_*` (or `NEXORA_LLM_*`). Also set **`NEXORA_CORS_ORIGINS=https://<your-app>.vercel.app`**, plus **`NEXORA_PUBLIC_URL=https://<your-api-host>`** (published-site links and the Google OAuth redirect) and **`NEXORA_FRONTEND_URL=https://<your-app>.vercel.app`** (links in notifications, return page after Google sign-in).
 - For example, on Render: *New → Web Service → Docker*, root directory `backend`, add a Disk mounted at `/data`.
 
 ### 2. Deploy the web app on Vercel
@@ -66,3 +66,6 @@ The `docker` mode starts sibling containers and mounts the task folder by its pa
 - [ ] Persistent `/data` volume, or `NEXORA_DATABASE_URL`
 - [ ] Budgets set under **Settings → Models → Usage & limits**
 - [ ] `NEXORA_AUTH=supabase` if the API is reachable by anyone other than you
+- [ ] `NEXORA_PUBLIC_URL` / `NEXORA_FRONTEND_URL` set (split deployments), so site links, OAuth and notification links point at the right hosts
+- [ ] Optional: Google OAuth client (redirect URI `<PUBLIC_URL>/api/connectors/google/callback`), SMTP for email notifications, and webhooks, under **Settings → Connectors / Notifications**
+- [ ] Published sites are served from the API origin under `/api/sites/` with a sandbox CSP. For stronger isolation, put the API on its own domain, separate from the app.

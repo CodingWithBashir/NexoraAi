@@ -27,7 +27,13 @@ The frontend also works without the backend. It falls back to labelled sample da
 - **Autonomous tasks**: plan → tool calls → approvals → files, streamed live. You can steer a running task or send follow-ups that continue it.
 - **Real tools**: Python, shell, files, web search, page fetches, and a **headless Chromium browser** whose screenshots appear in the Computer panel. Code can run in throwaway **Docker containers**.
 - **Your documents**: upload PDF, DOCX, XLSX or CSV files to a task or chat. A **knowledge base** with BM25 search gives cited answers (`[K1]`).
-- **Research**: multi-source research runs that produce a cited `report.md`.
+- **Research**: multi-source research runs that produce a cited `report.md`. **Wide research** fans out to parallel sub-agents, one per item, and merges their findings into a single report.
+- **Slides, charts and documents**: the agent builds PowerPoint decks, charts and Word/PDF reports. Decks, PDFs, sheets and web pages preview right in the app.
+- **Websites**: the agent builds a site and publishes it (after your approval) to a shareable link. Manage your sites under **Sites**.
+- **Connectors**: Gmail, Google Drive/Docs, Calendar, GitHub, Slack and any MCP server become agent tools. Anything that sends or creates something asks first.
+- **Playbooks**: reusable recipes with fill-in blanks (pitch deck, landing page, market report, weekly brief, GitHub triage…). Save any task as a playbook.
+- **Memory that learns**: after each task Nexora remembers durable facts about you (it never stores credentials). You can review, edit or turn it off.
+- **Notifications**: email (SMTP) and webhooks (Slack, Discord, signed JSON) when tasks finish, fail or need approval.
 - **Projects**: an editor and terminal on real folders. Ask the agent for a change, review per-file diffs, then apply them.
 - **Automations**: multi-step workflows on a schedule, run by a built-in scheduler.
 - **Costs and safety**: tokens and cost per task, monthly and per-task budgets, per-tool permissions, and an audit log.

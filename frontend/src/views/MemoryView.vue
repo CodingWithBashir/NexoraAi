@@ -13,11 +13,12 @@ import { useUi } from '@/stores/ui'
 import { api, upload } from '@/api/client'
 import { useBackend } from '@/stores/backend'
 import { useRemote } from '@/composables/remote'
+import { useSettings } from '@/stores/settings'
 
 const route = useRoute()
 const ui = useUi()
 const tab = computed(() => route.params.tab as string)
-const enabled = ref(true)
+const settings = useSettings()
 const backend = useBackend()
 const { data: facts } = useRemote<MemoryFact[]>('/memory', memoryFacts)
 
@@ -157,7 +158,7 @@ const srcIcon: Record<string, unknown> = { Folder, Website: Globe, PDF: FileText
   <div class="page">
     <PageHeader title="Memory" subtitle="What Nexora remembers about you, your work and your knowledge sources." :icon="Brain">
       <template #actions>
-        <label class="row muted master"><NxToggle v-model="enabled" label="Memory enabled" />Memory {{ enabled ? 'on' : 'off' }}</label>
+        <label class="row muted master" title="After each task, Nexora saves durable facts it learned about you (name, preferences, projects). You can edit or delete them here."><NxToggle v-model="settings.memorySettings.autoLearn" label="Auto-learn from tasks" />Auto-learn {{ settings.memorySettings.autoLearn ? 'on' : 'off' }}</label>
         <button v-if="tab === 'facts'" class="btn btn-primary" @click="addFact"><Plus />Add memory</button>
         <span v-if="tab === 'knowledge' && !kbLive" class="pill">Demo</span>
         <button v-if="tab === 'knowledge'" class="btn btn-primary" @click="openAdd"><Upload />Add source</button>
@@ -193,7 +194,7 @@ const srcIcon: Record<string, unknown> = { Folder, Website: Globe, PDF: FileText
                 <div v-for="c in catShare" :key="c.l" class="u-row">
                   <span class="u-l">{{ c.l }}</span><NxProgress :value="c.v" tone="gradient" /><span class="faint tabular">{{ c.v }}%</span>
                 </div>
-                <p class="faint note"><Sparkles />Nexora asks before remembering sensitive details.</p>
+                <p class="faint note"><Sparkles />{{ settings.memorySettings.autoLearn ? 'Nexora learns from what you write in tasks and never stores secrets or passwords.' : 'Auto-learn is off: only memories you add are kept.' }}</p>
               </div>
             </section>
           </div>

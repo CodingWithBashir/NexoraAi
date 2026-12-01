@@ -23,6 +23,22 @@ class Settings:
     llm_api_key: str = field(default_factory=lambda: _env("LLM_API_KEY", ""))
     llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", "gpt-4o-mini"))
     # "openai" (any OpenAI-compatible API, above) or "bedrock" (Amazon Bedrock with a Bedrock API key).
+    # Public base URL of this API (e.g. https://api.example.com) — used to print absolute share/site links.
+    public_url: str = field(default_factory=lambda: _env("PUBLIC_URL", ""))
+    max_subagents: int = field(default_factory=lambda: int(_env("MAX_SUBAGENTS", "8")))
+    subagent_concurrency: int = field(default_factory=lambda: int(_env("SUBAGENT_CONCURRENCY", "4")))
+    # Outgoing email (notifications and the send_email tool). Unset = emails are written to the task outbox.
+    smtp_host: str = field(default_factory=lambda: _env("SMTP_HOST", ""))
+    smtp_port: int = field(default_factory=lambda: int(_env("SMTP_PORT", "587")))
+    smtp_user: str = field(default_factory=lambda: _env("SMTP_USER", ""))
+    smtp_password: str = field(default_factory=lambda: _env("SMTP_PASSWORD", ""))
+    smtp_from: str = field(default_factory=lambda: _env("SMTP_FROM", ""))
+    smtp_tls: str = field(default_factory=lambda: _env("SMTP_TLS", "starttls"))  # starttls | ssl | none
+    # Google connector OAuth client (Gmail, Drive, Docs, Calendar). Can also be set in Settings → Connectors.
+    google_client_id: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID", ""))
+    google_client_secret: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_SECRET", ""))
+    # Where OAuth callbacks send the browser back to (the frontend), e.g. https://nexora.vercel.app
+    frontend_url: str = field(default_factory=lambda: _env("FRONTEND_URL", ""))
     llm_provider: str = field(default_factory=lambda: _env("LLM_PROVIDER", "").lower())
     bedrock_api_key: str = field(default_factory=lambda: _env("BEDROCK_API_KEY", os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "")))
     bedrock_region: str = field(default_factory=lambda: _env("BEDROCK_REGION", os.environ.get("AWS_REGION", "us-east-1")))

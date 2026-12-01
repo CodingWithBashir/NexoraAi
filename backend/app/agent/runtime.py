@@ -21,6 +21,7 @@ from ..config import settings
 from ..events import bus
 from ..files import copy_attachments
 from ..llm.provider import STEER_PREFIX, LLMProvider, get_provider, model_prices
+from ..notify import KIND_TO_EVENT, dispatch
 from ..schemas import (
     ApprovalRequest,
     Artifact,
@@ -37,13 +38,18 @@ from ..schemas import (
     Usage,
 )
 from ..store import now_hms, store
-from ..tools.base import ToolContext, ToolError, human_size
-from ..tools.builtin import BY_NAME, TOOLS
+from ..tools.base import ToolContext, ToolError, ToolResult, human_size
+from ..tools.registry import available_tools
+from .memory import learn
 
 SYSTEM_PROMPT = """You are Nexora, an autonomous AI agent working inside a sandboxed workspace.
 Work through the plan step by step using the provided tools. For every tool call set "step" to the
 1-based plan step it serves. Write deliverables to files. Never claim to have done something you did
 not do with a tool. When the task is complete, reply with a concise final summary (Markdown) and no tool call.
+Deliverables: decks → create_slides; reports → create_document (docx/pdf); charts → create_chart; websites →
+write the files into a folder (relative asset paths), then publish_site and share the link. For many independent
+items or facets (comparisons, lists of companies, multi-angle research) use spawn_subagents to work in parallel.
+Connected apps (Gmail, Drive, Calendar, GitHub, Slack, MCP) appear as tools when the user has connected them.
 
 Plan:
 {plan}
@@ -65,6 +71,7 @@ class _Run:
     resume: asyncio.Event = field(default_factory=asyncio.Event)
     inbox: list[str] = field(default_factory=list)  # steering instructions not yet seen by the model
     followup: str | None = None
+    tools: dict[str, Any] = field(default_factory=dict)  # name -> Tool offered in this run
 
 
 class AgentRuntime:
@@ -143,10 +150,13 @@ class AgentRuntime:
         t.status = status  # type: ignore[assignment]
         self._publish(t)
 
-    def _notify(self, kind: str, title: str, body: str, to: str, owner: str | None = None) -> None:
+    def _notify(self, kind: str, title: str, body: str, to: str, owner: str | None = None, event: str | None = None) -> None:
         n = NotificationItem(id=store.next_id("n"), kind=kind, title=title, body=body, time="now", to=to, owner=owner)  # type: ignore[arg-type]
         store.notifications.insert(0, n)
         bus.publish("notifications", "notification", n.dump())
+        event = event or KIND_TO_EVENT.get(kind)
+        if event:
+            dispatch(event, title, body, to)  # email / webhooks
 
     def _workdir(self, t: Task):
         d = settings.workspace / t.id
@@ -168,6 +178,8 @@ class AgentRuntime:
         started = time.monotonic()
         try:
             await self._execute(t, run)
+            if t.status == "completed":
+                await self._learn(t)
         except asyncio.CancelledError:
             t.status = "failed"
             t.live = False
@@ -185,7 +197,8 @@ class AgentRuntime:
                 if s.status == "active":
                     s.status = "failed"
             store.log("error", "agent", f"{t.id} failed: {e}", t.id)
-            self._notify("error", "Task failed", f"{t.id} · {t.title}", f"/tasks/{t.id}", t.owner)
+            if t.kind != "subagent":
+                self._notify("error", "Task failed", f"{t.id} · {t.title}", f"/tasks/{t.id}", t.owner)
             self._publish(t)
         finally:
             secs = int(time.monotonic() - started)
@@ -234,7 +247,9 @@ class AgentRuntime:
     async def _execute(self, t: Task, run: _Run) -> None:
         provider = self.provider  # keep one provider for the whole run even if settings change mid-way
         memory = [m.text for m in store.memory if m.enabled and store.owned(m, t.owner)]
-        ctx = ToolContext(task_id=t.id, workdir=self._workdir(t))
+        sub_agent = t.kind == "subagent"
+        run.tools = {tool.name: tool for tool in available_tools(subagent=sub_agent)}
+        ctx = ToolContext(task_id=t.id, workdir=self._workdir(t), owner=t.owner, spawn=None if sub_agent else (lambda specs: self._spawn(t, specs)))
         followup = run.followup
         prev_summary = t.result.summary if t.result else (t.error.message if t.error else "")
 
@@ -279,7 +294,7 @@ class AgentRuntime:
             ]
         else:
             messages.append({"role": "user", "content": prompt})
-        schemas = [tool.schema() for tool in TOOLS if self._allowed(tool) != "blocked"]
+        schemas = [tool.schema() for tool in run.tools.values() if self._allowed(tool) != "blocked"]
         artifacts: dict[str, None] = {a.name: None for a in (t.result.artifacts if t.result else [])}
 
         for _ in range(settings.max_agent_iterations):
@@ -345,7 +360,7 @@ class AgentRuntime:
         return "ask" if tool.always_ask or info.permission == "ask" else "auto"
 
     async def _call_tool(self, t: Task, run: _Run, ctx: ToolContext, name: str, args: dict[str, Any], artifacts: dict[str, None], offset: int = 0) -> str:
-        tool = BY_NAME.get(name)
+        tool = run.tools.get(name)
         raw_step = args.pop("step", None)
         step = self._advance(t, raw_step if isinstance(raw_step, int) else None, offset)
         step_id = step.id if step else "s1"
@@ -409,6 +424,8 @@ class AgentRuntime:
             ev.detail = res.detail
         for a in res.artifacts:
             artifacts[a] = None
+        if tool.name == "publish_site" and res.ok and res.url:
+            self._notify("info", "Website published", f"{t.id} · {res.url}", "/sites", t.owner, event="site.published")
         if info:
             info.uses += 1
         self._record_run(t, info.name if info else name, ev.detail or name, "success" if res.ok else "error", time.monotonic() - started)
@@ -502,8 +519,117 @@ class AgentRuntime:
         t.status = "completed"
         t.live = False
         store.log("info", "agent", f"{t.id} completed with {len(arts)} artifact(s)", t.id)
-        self._notify("success", "Task completed", f"{t.id} · {t.title}", f"/tasks/{t.id}", t.owner)
+        if t.kind != "subagent":
+            self._notify("success", "Task completed", f"{t.id} · {t.title}", f"/tasks/{t.id}", t.owner)
         self._publish(t)
+
+    # ---------------------------------------------------------------- memory
+    async def _learn(self, t: Task) -> None:
+        try:
+            facts = await learn(t, self.provider)
+        except Exception as e:  # noqa: BLE001 — never fail a finished task over memory
+            store.log("warn", "memory", f"auto-learn failed: {e}", t.id)
+            return
+        if not facts:
+            return
+        t.learned = (t.learned or []) + [f.id for f in facts]
+        store.log("info", "memory", f"learned {len(facts)} fact(s) from {t.id}", t.id)
+        bus.publish("memory", "memory", [f.dump() for f in facts])
+        listing = "; ".join(f.text for f in facts)
+        self._notify("info", "Nexora learned something new", listing[:200], "/memory/facts", t.owner, event="memory.learned")
+        self._publish(t)
+
+    # ---------------------------------------------------------------- sub-agents (wide research)
+    async def _spawn(self, parent: Task, specs: list[Any]) -> ToolResult:
+        import shutil  # noqa: PLC0415
+
+        items = [s if isinstance(s, dict) else {"prompt": str(s)} for s in specs]
+        items = [s for s in items if str(s.get("prompt") or s.get("task") or "").strip()]
+        if not items:
+            raise ToolError("Each sub-agent needs a prompt")
+        if len(items) > settings.max_subagents:
+            items = items[: settings.max_subagents]
+        children: list[Task] = []
+        for s in items:
+            assignment = str(s.get("prompt") or s.get("task")).strip()
+            title = str(s.get("title") or assignment.split("\n", 1)[0])[:90]
+            child = Task(
+                id=store.next_task_id(),
+                title=title,
+                prompt=(
+                    f"You are a sub-agent of task {parent.id} (“{parent.title}”), one of {len(items)} running in parallel.\n"
+                    f"Your assignment: {assignment}\n\n"
+                    "Work independently with your tools and save useful files. Finish with a concise, factual findings "
+                    "summary (key facts, figures, sources) that the lead agent will merge with the others."
+                ),
+                status="queued",
+                tags=["Sub-agent"],
+                model=parent.model,
+                created_at=datetime.now().strftime("%H:%M"),
+                updated_at="just now",
+                live=True,
+                kind="subagent",
+                parent_id=parent.id,
+                owner=parent.owner,
+            )
+            store.tasks.insert(0, child)
+            children.append(child)
+            self._publish(child)
+        parent.children = (parent.children or []) + [c.id for c in children]
+        store.log("info", "agent", f"{parent.id} started {len(children)} sub-agents", parent.id)
+        self._publish(parent)
+
+        sem = asyncio.Semaphore(max(1, settings.subagent_concurrency))
+        jobs: list[asyncio.Task] = []
+        for c in children:
+            run = _Run(c.id)
+            run.resume.set()
+            self.runs[c.id] = run
+
+            async def go(c: Task = c, run: _Run = run) -> None:
+                try:
+                    async with sem:
+                        await self._run(c, run)
+                except asyncio.CancelledError:  # stopped while still queued
+                    c.status, c.live = "failed", False
+                    c.error = TaskError(message="Stopped", detail="The lead task was stopped.")
+                    self._publish(c)
+
+            run.job = asyncio.create_task(go(), name=f"agent:{c.id}")
+            jobs.append(run.job)
+        try:
+            await asyncio.gather(*jobs, return_exceptions=True)
+        except asyncio.CancelledError:
+            for j in jobs:
+                j.cancel()
+            raise
+
+        parts, artifacts = [], []
+        parent_dir = self._workdir(parent)
+        for i, c in enumerate(children, 1):
+            if c.status == "completed" and c.result:
+                body = c.result.summary
+                folder = f"subagents/{i:02d}-" + "".join(ch if ch.isalnum() else "-" for ch in c.title.lower())[:40].strip("-")
+                for a in c.result.artifacts:
+                    src = settings.workspace / c.id / a.name
+                    if src.is_file():
+                        dest = parent_dir / folder / a.name
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, dest)
+                        artifacts.append(f"{folder}/{a.name}")
+                if c.sources:
+                    self._add_sources(parent, [s.dump() for s in c.sources])
+                if c.usage:  # roll sub-agent cost into the lead task
+                    parent.usage = parent.usage or Usage()
+                    parent.usage.input_tokens += c.usage.input_tokens
+                    parent.usage.output_tokens += c.usage.output_tokens
+                    parent.usage.cost = round(parent.usage.cost + c.usage.cost, 6)
+            else:
+                body = f"(did not finish: {c.error.message if c.error else c.status})"
+            parts.append(f"## {i}. {c.title} [{c.id} · {c.status}]\n{body}")
+        ok = sum(c.status == "completed" for c in children)
+        merged = f"{ok}/{len(children)} sub-agents finished.\n\n" + "\n\n".join(parts)
+        return ToolResult(output=merged, detail=f"{ok}/{len(children)} sub-agents done", artifacts=artifacts, preview=merged)
 
 
 def _approval_title(name: str, args: dict[str, Any], tool_name: str) -> str:

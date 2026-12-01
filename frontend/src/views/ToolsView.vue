@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Wrench, Search, Plus, Plug, Globe, Terminal, SquareTerminal, FolderOpen, Mail, Calendar, Sheet, Webhook, ImagePlus, FileText, CreditCard } from 'lucide-vue-next'
+import { Wrench, Search, Plug, Globe, Terminal, SquareTerminal, FolderOpen, Mail, Calendar, Sheet, Webhook, ImagePlus, FileText, CreditCard, Presentation, Rocket, Network, HardDrive, Github, MessageSquare, BookMarked } from 'lucide-vue-next'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import NxTabs from '@/components/ui/NxTabs.vue'
 import NxToggle from '@/components/ui/NxToggle.vue'
@@ -38,7 +38,7 @@ const status = ref('all')
 const cats = ['All', 'Web', 'Code', 'Files', 'Communication', 'Data', 'Media']
 const filtered = computed(() => tools.value.filter((t) => (cat.value === 'All' || t.category === cat.value) && (t.name + t.description).toLowerCase().includes(q.value.toLowerCase())))
 const runs = computed(() => history.value.filter((r) => status.value === 'all' || r.status === status.value))
-const iconMap: Record<string, unknown> = { Globe, Search, Terminal, SquareTerminal, FolderOpen, Mail, Calendar, Sheet, Webhook, ImagePlus, FileText, CreditCard }
+const iconMap: Record<string, unknown> = { Globe, Search, Terminal, SquareTerminal, FolderOpen, Mail, Calendar, Sheet, Webhook, ImagePlus, FileText, CreditCard, Presentation, Rocket, Network, HardDrive, Github, MessageSquare, Plug, BookMarked }
 const icon = (n: string) => iconMap[n] ?? Wrench
 const permLabel = { auto: 'Auto', ask: 'Requires approval', blocked: 'Blocked' }
 const permTone = { auto: 'pill-success', ask: 'pill-warning', blocked: 'pill-danger' }
@@ -48,8 +48,8 @@ const permTone = { auto: 'pill-success', ask: 'pill-warning', blocked: 'pill-dan
   <div class="page">
     <PageHeader title="Tools" subtitle="Capabilities Nexora can use, their permissions, and every call it has made." :icon="Wrench">
       <template #actions>
-        <button class="btn btn-secondary"><Plug />Connect MCP server</button>
-        <button class="btn btn-primary"><Plus />Custom tool</button>
+        <RouterLink to="/settings/connectors" class="btn btn-secondary"><Plug />Connect apps &amp; MCP</RouterLink>
+        <RouterLink to="/playbooks" class="btn btn-primary"><BookMarked />Playbooks</RouterLink>
       </template>
       <template #tabs>
         <NxTabs :tabs="[{ id: 'directory', label: 'Directory', count: tools.length, to: '/tools/directory' }, { id: 'history', label: 'Execution history', count: history.length, to: '/tools/history' }]" />

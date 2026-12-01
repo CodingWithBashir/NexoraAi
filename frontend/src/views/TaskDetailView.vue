@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Share2, Ellipsis, Pause, Play, Square, RotateCcw, Download, Monitor, MessageSquare, CircleCheck, CircleX, Copy, PanelRight, Link2, Link2Off, Coins, CornerDownRight } from 'lucide-vue-next'
+import { ArrowLeft, Share2, Ellipsis, Pause, Play, Square, RotateCcw, Download, Monitor, MessageSquare, CircleCheck, CircleX, Copy, PanelRight, Link2, Link2Off, Coins, CornerDownRight, Network, Brain, Rocket, ExternalLink, BookMarked, ChevronRight } from 'lucide-vue-next'
 import PlanCard from '@/components/agent/PlanCard.vue'
 import ExecutionTimeline from '@/components/agent/ExecutionTimeline.vue'
 import ApprovalCard from '@/components/agent/ApprovalCard.vue'
@@ -15,7 +15,7 @@ import NxLogo from '@/components/ui/NxLogo.vue'
 import { useTasks } from '@/stores/tasks'
 import { useBackend } from '@/stores/backend'
 import { useUi } from '@/stores/ui'
-import { taskFileUrl } from '@/api/client'
+import { api, taskFileUrl, absoluteApiUrl } from '@/api/client'
 import type { TaskMessage } from '@/types'
 
 const route = useRoute()
@@ -90,6 +90,25 @@ const usageText = computed(() => {
 })
 const isReal = computed(() => !!task.value?.events.some((e) => e.output !== undefined))
 const fileHref = (name: string) => (task.value ? taskFileUrl(task.value.id, name) : '#')
+
+/* ---- Sub-agents, memory, sites ---- */
+const parent = computed(() => (task.value?.parentId ? tasks.byId(task.value.parentId) : undefined))
+const children = computed(() => (task.value?.children ?? []).map((id) => tasks.byId(id)).filter((t) => !!t))
+const childrenDone = computed(() => children.value.filter((c) => ['completed', 'failed'].includes(c.status)).length)
+const site = computed(() => [...(task.value?.events ?? [])].reverse().find((e) => e.kind === 'site' && e.status === 'done' && e.url))
+
+/* ---- More menu ---- */
+const moreOpen = ref(false)
+async function saveAsPlaybook() {
+  moreOpen.value = false
+  if (!task.value || !backend.online) return ui.toast('Connect the backend to save playbooks', 'info')
+  try {
+    await api.post(`/playbooks/from-task/${task.value.id}`, {})
+    ui.toast('Saved as a playbook — find it under Playbooks', 'success')
+  } catch (e) {
+    ui.toast(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
 
 /* ---- Share ---- */
 const shareOpen = ref(false)
@@ -175,12 +194,20 @@ async function letNexoraFix() {
             <button v-else class="btn btn-primary btn-sm" @click="createShare"><Link2 />Create link</button>
           </div>
         </div>
-        <button class="icon-btn" aria-label="More"><Ellipsis /></button>
+        <div class="share-wrap">
+          <button class="icon-btn" aria-label="More" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen"><Ellipsis /></button>
+          <div v-if="moreOpen" class="menu more-pop" role="menu">
+            <button class="menu-item" role="menuitem" :disabled="!!task.parentId" @click="saveAsPlaybook"><BookMarked />Save as playbook</button>
+            <button class="menu-item" role="menuitem" @click="(moreOpen = false), copyLog()"><Copy />Copy log</button>
+            <button v-if="['completed', 'failed'].includes(task.status)" class="menu-item" role="menuitem" @click="(moreOpen = false), retryTask()"><RotateCcw />Run again</button>
+          </div>
+        </div>
         <button v-if="!computerOpen" class="icon-btn" title="Show computer" aria-label="Show computer" @click="computerOpen = true"><PanelRight /></button>
       </header>
 
       <div ref="scroller" class="n-scroll">
         <div class="n-inner">
+          <RouterLink v-if="task.parentId" :to="`/tasks/${task.parentId}`" class="parent-link"><Network />Sub-agent of <b class="truncate">{{ parent?.title ?? task.parentId }}</b><ChevronRight /></RouterLink>
           <div class="user-prompt">{{ task.prompt }}</div>
           <div v-if="task.attachments?.length" class="t-atts">
             <span v-for="a in task.attachments" :key="a.id ?? a.name" class="t-att"><FileIcon :type="a.type" :size="13" />{{ a.name }}<span class="faint">{{ a.size }}</span></span>
@@ -193,6 +220,17 @@ async function letNexoraFix() {
           </div>
 
           <PlanCard :steps="task.steps" :planning="task.status === 'planning'" />
+
+          <section v-if="children.length" class="subagents">
+            <header class="row"><Network class="oi" /><strong>Wide research</strong><span class="faint">{{ childrenDone }}/{{ children.length }} sub-agents finished</span></header>
+            <div class="sa-bar"><i :style="{ width: `${(childrenDone / children.length) * 100}%` }" /></div>
+            <RouterLink v-for="c in children" :key="c.id" :to="`/tasks/${c.id}`" class="sa-row">
+              <NxStatus :status="c.status" />
+              <span class="grow truncate">{{ c.title }}</span>
+              <span class="faint sa-step truncate">{{ c.status === 'completed' ? `${c.result?.artifacts.length ?? 0} files` : (c.steps.find((s) => s.status === 'active')?.title ?? '') }}</span>
+              <ChevronRight class="faint" />
+            </RouterLink>
+          </section>
 
           <div v-if="task.events.length" class="section-label tl-label">Execution</div>
           <template v-for="(seg, si) in segments" :key="si">
@@ -227,6 +265,12 @@ async function letNexoraFix() {
           <section v-if="task.status === 'completed' && task.result" class="outcome done">
             <header class="row"><CircleCheck class="oi" /><strong>Task completed</strong><span class="spacer" /><span class="faint">{{ task.duration }}</span></header>
             <MarkdownView class="summary-md" :source="task.result.summary" />
+            <div v-if="site" class="site-card">
+              <Rocket class="oi" />
+              <div class="grow" style="min-width: 0"><div style="font-weight: 500">Website published</div><a class="mono faint truncate" :href="absoluteApiUrl(site.url!)" target="_blank" rel="noopener">{{ absoluteApiUrl(site.url!) }}</a></div>
+              <a class="btn btn-secondary btn-sm" :href="absoluteApiUrl(site.url!)" target="_blank" rel="noopener"><ExternalLink />Open</a>
+              <RouterLink to="/sites" class="btn btn-ghost btn-sm">All sites</RouterLink>
+            </div>
             <div v-if="task.result.artifacts.length" class="artifacts">
               <div v-for="a in task.result.artifacts" :key="a.name" class="artifact">
                 <FileIcon :type="a.type" :size="18" />
@@ -234,6 +278,7 @@ async function letNexoraFix() {
                 <a v-if="backend.online && isReal" class="icon-btn icon-btn-sm" :href="fileHref(a.name)" :download="a.name.split('/').pop()" aria-label="Download"><Download /></a><button v-else class="icon-btn icon-btn-sm" aria-label="Download" disabled title="Only files from tasks run by the backend can be downloaded"><Download /></button>
               </div>
             </div>
+            <RouterLink v-if="task.learned?.length" to="/memory" class="learned"><Brain />Nexora remembered {{ task.learned.length }} new thing{{ task.learned.length === 1 ? '' : 's' }} about you from this task<ChevronRight /></RouterLink>
             <div v-if="task.sources?.length" class="t-sources">
               <div class="section-label">Sources</div>
               <a v-for="c in task.sources" :key="c.id" class="t-src" :href="c.url" target="_blank" rel="noopener noreferrer">
@@ -264,6 +309,147 @@ async function letNexoraFix() {
 </template>
 
 <style scoped>
+.more-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 190px;
+  padding: 4px;
+  z-index: var(--z-dropdown, 30);
+  display: flex;
+  flex-direction: column;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  font-size: var(--text-sm);
+  text-align: left;
+  color: var(--text);
+}
+.menu-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.menu-item:disabled {
+  opacity: 0.5;
+}
+.menu-item svg {
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+}
+.parent-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  padding: 4px 10px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+  text-decoration: none;
+}
+.parent-link svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+.parent-link:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.subagents {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 12px 14px;
+  margin: 14px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-elevated);
+}
+.subagents header {
+  gap: 8px;
+  font-size: var(--text-sm);
+}
+.subagents .oi {
+  width: 16px;
+  height: 16px;
+  color: var(--nx-aqua);
+}
+.sa-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-hover);
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+.sa-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--nx-aqua));
+  transition: width 0.4s;
+}
+.sa-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px;
+  border-radius: var(--r-sm);
+  font-size: var(--text-sm);
+  color: var(--text);
+  text-decoration: none;
+}
+.sa-row:hover {
+  background: var(--bg-hover);
+}
+.sa-row svg {
+  width: 14px;
+  height: 14px;
+}
+.sa-step {
+  max-width: 40%;
+  font-size: var(--text-xs);
+}
+.site-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-soft);
+  margin: 10px 0;
+  font-size: var(--text-sm);
+}
+.site-card a.mono {
+  display: block;
+  font-size: 11.5px;
+}
+.site-card .oi {
+  color: var(--accent-text);
+}
+.learned {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+.learned svg {
+  width: 13px;
+  height: 13px;
+  color: var(--accent-text);
+}
+.learned:hover {
+  color: var(--text);
+}
 .usage {
   display: inline-flex;
   align-items: center;

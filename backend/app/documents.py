@@ -54,6 +54,14 @@ def extract_text(path: Path, limit: int = 200_000) -> str:
         text = _pdf_text(path)
     elif ext == "docx":
         text = _docx_text(path)
+    elif ext == "pptx":
+        from .office import read_slides  # noqa: PLC0415
+
+        parts = []
+        for i, s in enumerate(read_slides(path)["slides"], 1):
+            body = s.get("bullets", []) + s.get("left", []) + s.get("right", []) + s.get("text", []) + ([s["quote"]] if s.get("quote") else [])
+            parts.append(f"## Slide {i}: {s.get('title') or ''}\n" + "\n".join(f"- {b}" for b in body) + (f"\nNotes: {s['notes']}" if s.get("notes") else ""))
+        text = "\n\n".join(parts)
     elif ext in TABLE_EXT:
         rows = read_table(path, max_rows=2_000)
         text = "\n".join("\t".join(r) for r in rows["rows"])
@@ -155,6 +163,15 @@ def preview(path: Path) -> dict[str, Any]:
         except Exception as e:  # noqa: BLE001 — preview must not fail on a malformed PDF
             out["error"] = str(e)
         return out
+    if ext == "pptx":
+        try:
+            from .office import read_slides  # noqa: PLC0415
+
+            return {"kind": "slides", "size": size, **read_slides(path)}
+        except Exception as e:  # noqa: BLE001
+            return {"kind": "binary", "size": size, "error": f"Could not read the deck: {e}"}
+    if ext in ("html", "htm"):
+        return {"kind": "html", "size": size, "text": path.read_text(encoding="utf-8", errors="replace")[:60_000], "lang": "html"}
     if ext in TABLE_EXT:
         try:
             return {"kind": "table", "size": size, **read_table(path)}

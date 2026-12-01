@@ -7,7 +7,7 @@ import { fileURLToPath, URL } from 'node:url'
  * FastAPI backend (default http://127.0.0.1:8000, override with NEXORA_API_URL).
  * If the backend isn't running the app falls back to its offline demo data.
  */
-const api = { '/api': { target: process.env.NEXORA_API_URL ?? 'http://127.0.0.1:8000', changeOrigin: true } }
+const api = { '/api': { target: process.env.NEXORA_API_URL ?? 'http://127.0.0.1:8000', changeOrigin: true, xfwd: true } }
 
 export default defineConfig({
   plugins: [vue()],

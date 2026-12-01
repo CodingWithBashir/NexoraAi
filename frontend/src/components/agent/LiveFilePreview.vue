@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { LoaderCircle, FileWarning, Download } from 'lucide-vue-next'
+import { LoaderCircle, FileWarning, Download, Eye, Code } from 'lucide-vue-next'
 import MarkdownView from './MarkdownView.vue'
+import SlideDeckViewer, { type Slide } from './SlideDeckViewer.vue'
 import { highlight } from '@/composables/markdown'
 import { api, fileUrl } from '@/api/client'
 
 /** Preview of a stored file (upload, task output or project file) from GET /api/files/{id}/preview. */
 interface Preview {
-  kind: 'image' | 'pdf' | 'table' | 'markdown' | 'code' | 'text' | 'binary'
+  kind: 'image' | 'pdf' | 'table' | 'markdown' | 'code' | 'text' | 'binary' | 'slides' | 'html'
+  slides?: Slide[]
+  dark?: boolean
   size: number
   text?: string
   lang?: string
@@ -23,6 +26,7 @@ const data = ref<Preview | null>(null)
 const error = ref('')
 const loading = ref(false)
 const pdfMode = ref<'page' | 'text'>('page')
+const htmlMode = ref<'page' | 'code'>('page')
 
 watch(
   () => props.fileId,
@@ -85,6 +89,21 @@ const cols = computed(() => {
         </table>
       </div>
       <div v-if="data.truncated" class="faint lp-note">Showing the first {{ data.rows?.length }} rows.</div>
+    </div>
+
+    <SlideDeckViewer v-else-if="data.kind === 'slides'" :slides="data.slides ?? []" :dark="data.dark" />
+
+    <div v-else-if="data.kind === 'html'" class="lp-pdf">
+      <div class="lp-bar">
+        <span class="faint">Web page · scripts sandboxed</span>
+        <span class="spacer" />
+        <div class="seg-mini">
+          <button :class="{ on: htmlMode === 'page' }" @click="htmlMode = 'page'"><Eye />Preview</button>
+          <button :class="{ on: htmlMode === 'code' }" @click="htmlMode = 'code'"><Code />Code</button>
+        </div>
+      </div>
+      <iframe v-if="htmlMode === 'page'" :srcdoc="data.text ?? ''" sandbox="allow-scripts" title="Web page preview" class="lp-html" />
+      <pre v-else class="lp-code"><code><span v-for="(line, i) in (data.text ?? '').split('\n')" :key="i" class="ln"><span class="no">{{ i + 1 }}</span><span>{{ line || ' ' }}</span></span></code></pre>
     </div>
 
     <div v-else-if="data.kind === 'markdown'" class="lp-md"><MarkdownView :source="data.text ?? ''" /></div>
@@ -181,6 +200,15 @@ const cols = computed(() => {
 .seg-mini button.on {
   background: var(--bg-raised);
   color: var(--text);
+}
+.seg-mini button svg {
+  width: 12px;
+  height: 12px;
+  margin-right: 3px;
+  vertical-align: -2px;
+}
+.lp-pdf iframe.lp-html {
+  background: #fff;
 }
 .sheet {
   flex: 1;

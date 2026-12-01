@@ -8,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     NEXORA_BROWSER_EXECUTABLE=/usr/bin/chromium \
+    MPLCONFIGDIR=/tmp/matplotlib \
     NEXORA_WORKSPACE=/data/workspace \
     NEXORA_STATE_FILE=/data/state.json \
     PORT=8000
@@ -17,7 +18,7 @@ WORKDIR /app
 COPY requirements.txt .
 # Debian's Chromium, driven by the Playwright library (its bundled Node driver needs libatomic1).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends chromium libatomic1 fonts-liberation fonts-noto-color-emoji \
+ && apt-get install -y --no-install-recommends chromium libatomic1 fonts-liberation fonts-dejavu-core fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/*
 RUN pip install -r requirements.txt "psycopg[binary]>=3.1"
 

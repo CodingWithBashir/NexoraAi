@@ -39,6 +39,12 @@ export function apiUrl(path: string): string {
 export function taskFileUrl(taskId: string, path: string): string {
   return apiUrl(`/tasks/${taskId}/files/${path.split('/').map(encodeURIComponent).join('/')}`)
 }
+/** Absolute URL for an API path the backend returned (e.g. a published site, `/api/sites/x/`). */
+export function absoluteApiUrl(url: string): string {
+  if (/^https?:\/\//.test(url)) return url
+  const origin = ((import.meta.env.VITE_API_BASE as string | undefined) ?? '').replace(/\/+$/, '') || window.location.origin
+  return origin + url
+}
 /** Direct URL of a stored file (task output, upload or project file). */
 export function fileUrl(fileId: string, download = false): string {
   return apiUrl(`/files/${encodeURI(fileId)}/content${download ? '?download=1' : ''}`)

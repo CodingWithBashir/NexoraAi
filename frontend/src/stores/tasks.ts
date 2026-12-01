@@ -29,12 +29,14 @@ function now() {
 export const useTasks = defineStore('tasks', () => {
   const items = ref<Task[]>(structuredClone(seed))
   const byId = (id: string) => items.value.find((t) => t.id === id)
+  /** Tasks the user started (sub-agents are shown inside their lead task instead). */
+  const top = computed(() => items.value.filter((t) => !t.parentId))
   const counts = computed(() => {
-    const c: Record<string, number> = { all: items.value.length }
-    for (const t of items.value) c[t.status] = (c[t.status] ?? 0) + 1
+    const c: Record<string, number> = { all: top.value.length }
+    for (const t of top.value) c[t.status] = (c[t.status] ?? 0) + 1
     return c
   })
-  const active = computed(() => items.value.filter((t) => ['running', 'planning', 'awaiting_approval', 'queued'].includes(t.status)))
+  const active = computed(() => top.value.filter((t) => ['running', 'planning', 'awaiting_approval', 'queued'].includes(t.status)))
 
   let cursor = 1
   let timer: number | undefined
@@ -237,5 +239,5 @@ export const useTasks = defineStore('tasks', () => {
     if (t) t.shareToken = undefined
   }
 
-  return { items, byId, counts, active, startSimulation, replaceAll, upsert, approve, deny, retry, pause, resume, stop, create, message, share, unshare }
+  return { items, top, byId, counts, active, startSimulation, replaceAll, upsert, approve, deny, retry, pause, resume, stop, create, message, share, unshare }
 })

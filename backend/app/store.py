@@ -28,6 +28,34 @@ from .schemas import (
 
 SEED = Path(__file__).with_name("seed.json")
 
+# Directory entries for capabilities added after the seed was generated.
+EXTRA_TOOLS: list[dict[str, Any]] = [
+    {
+        "id": "t13",
+        "name": "Slides & documents",
+        "description": "Create PowerPoint decks, charts, Word and PDF reports.",
+        "category": "Media",
+        "permission": "auto",
+        "icon": "Presentation",
+    },
+    {
+        "id": "t14",
+        "name": "Website publishing",
+        "description": "Publish a website from the sandbox at a public, shareable URL.",
+        "category": "Web",
+        "permission": "ask",
+        "icon": "Rocket",
+    },
+    {
+        "id": "t15",
+        "name": "Sub-agents",
+        "description": "Split work across parallel sub-agents (wide research) and merge their findings.",
+        "category": "Code",
+        "permission": "auto",
+        "icon": "Network",
+    },
+]
+
 
 def now_hms() -> str:
     return datetime.now().strftime("%H:%M:%S")
@@ -69,6 +97,22 @@ class Store:
         self.automations: list[dict] = raw["automations"]
         self.projects: list[dict] = raw["projects"]
         self.preferences: dict[str, Any] = raw.get("preferences", {"defaultModel": "nexora-pro"})
+        # Published websites ({id, slug, name, taskId, files, size, createdAt, owner}).
+        self.sites: list[dict] = (saved or {}).get("sites", [])
+        # User playbooks; built-in ones live in code (app/playbooks.py) and are merged on read.
+        self.playbooks: list[dict] = (saved or {}).get("playbooks", [])
+        # Secrets & integration config (connectors, MCP servers, notification channels). Never returned raw.
+        self.integrations: dict[str, Any] = (saved or {}).get("integrations", {})
+        for info in EXTRA_TOOLS:
+            self.ensure_tool_info(**info)
+
+    def ensure_tool_info(self, id: str, name: str, description: str, category: str, permission: str, icon: str, enabled: bool = True) -> ToolInfo:  # noqa: A002
+        """Add a Tools-directory entry (where permissions live) if it is missing."""
+        info = self.tool(id)
+        if info is None:
+            info = ToolInfo(id=id, name=name, description=description, category=category, permission=permission, icon=icon, enabled=enabled)  # type: ignore[arg-type]
+            self.tools.append(info)
+        return info
 
     def save(self) -> None:
         if not self._backend:
@@ -88,6 +132,9 @@ class Store:
                 "knowledgeSources": self.knowledge_sources,
                 "projects": self.projects,
                 "preferences": self.preferences,
+                "sites": self.sites,
+                "playbooks": self.playbooks,
+                "integrations": self.integrations,
             }
             self._backend.write(data)
 

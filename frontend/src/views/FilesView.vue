@@ -60,13 +60,13 @@ const usedLabel = computed(() => (totalBytes.value >= 1e9 ? (totalBytes.value / 
 const filtered = computed(() =>
   inFolder.value.filter((f) => {
     if (q.value && !f.name.toLowerCase().includes(q.value.toLowerCase())) return false
-    if (typeFilter.value === 'docs') return ['pdf', 'docx', 'md', 'txt'].includes(f.type)
+    if (typeFilter.value === 'docs') return ['pdf', 'docx', 'pptx', 'md', 'txt'].includes(f.type)
     if (typeFilter.value === 'data') return ['xlsx', 'csv', 'json'].includes(f.type)
     if (typeFilter.value === 'generated') return f.source.startsWith('Task')
     return true
   }),
 )
-const typeLabel: Record<string, string> = { folder: 'Folder', pdf: 'PDF', docx: 'Word', xlsx: 'Spreadsheet', png: 'Image', md: 'Markdown', py: 'Python', csv: 'CSV', json: 'JSON' }
+const typeLabel: Record<string, string> = { folder: 'Folder', pdf: 'PDF', docx: 'Word', pptx: 'Slides', html: 'Web page', xlsx: 'Spreadsheet', png: 'Image', md: 'Markdown', py: 'Python', csv: 'CSV', json: 'JSON' }
 
 function select(id: string, type: string) {
   if (type === 'folder') {

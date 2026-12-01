@@ -305,7 +305,8 @@ async def _search_knowledge(args: dict[str, Any], ctx: ToolContext) -> ToolResul
 
 # --------------------------------------------------------------------------- communication
 async def _send_email(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    """Never sends silently: approval is mandatory, and without SMTP config the message is written to the outbox."""
+    """Never sends silently: approval is mandatory. Sent through SMTP when configured (Settings → Notifications
+    or NEXORA_SMTP_*); otherwise only written to the outbox. A copy always lands in ``outbox/``."""
     msg = EmailMessage()
     to = args.get("to") or []
     to = [to] if isinstance(to, str) else list(to)
@@ -315,10 +316,21 @@ async def _send_email(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     msg["Subject"] = str(args.get("subject", "(no subject)"))
     msg["Date"] = datetime.now().strftime("%a, %d %b %Y %H:%M:%S")
     msg.set_content(str(args.get("body", "")))
+    from .. import notify  # noqa: PLC0415 — avoid an import cycle
+
+    sent = False
+    if notify.smtp_configured():
+        try:
+            await asyncio.to_thread(notify._send_smtp, msg)
+            sent = True
+        except Exception as e:  # noqa: BLE001 — surface SMTP problems to the agent
+            raise ToolError(f"SMTP send failed: {type(e).__name__}: {e}") from e
     outbox = ctx.workdir / "outbox"
     outbox.mkdir(exist_ok=True)
     name = f"outbox/{datetime.now().strftime('%Y%m%d-%H%M%S')}.eml"
     (ctx.workdir / name).write_bytes(bytes(msg))
+    if sent:
+        return ToolResult(output=f"Sent email to {', '.join(to)} (copy saved to {name}).", detail=_plural(len(to), "recipient"), artifacts=[name])
     return ToolResult(
         output=f"Queued email to {len(to)} recipient(s) in {name} (no SMTP transport configured, so nothing left this machine).",
         detail=_plural(len(to), "recipient"),

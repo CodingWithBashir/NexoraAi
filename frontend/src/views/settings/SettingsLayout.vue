@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { User, Cpu, Shield, Globe, HardDrive, Activity, ScrollText } from 'lucide-vue-next'
+import { User, Cpu, Shield, Globe, HardDrive, Activity, ScrollText, Plug, BellRing } from 'lucide-vue-next'
 
 const route = useRoute()
 const router = useRouter()
 const groups = [
   { label: 'Account', items: [{ to: '/settings/general', label: 'General', icon: User }] },
-  { label: 'Agent', items: [{ to: '/settings/models', label: 'Models', icon: Cpu }] },
+  { label: 'Agent', items: [
+    { to: '/settings/models', label: 'Models', icon: Cpu },
+    { to: '/settings/connectors', label: 'Connectors', icon: Plug },
+    { to: '/settings/notifications', label: 'Notifications', icon: BellRing },
+  ] },
   { label: 'Security', items: [
     { to: '/settings/security', label: 'Security', icon: Shield },
     { to: '/settings/permissions', label: 'Browser permissions', icon: Globe },

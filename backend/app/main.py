@@ -14,13 +14,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .automations import scheduler_loop
 from .config import settings
-from .routers import chat, files, studio, tasks, workspace
+from .routers import chat, extras, files, studio, tasks, workspace
 from .store import store
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings.workspace.mkdir(parents=True, exist_ok=True)
+    from .connectors import ensure_directory
+
+    ensure_directory()  # connector & MCP entries in the Tools directory (permissions live there)
     store.log("info", "api", f"Nexora API started (auth={settings.auth}, sandbox={settings.sandbox})", "system")
     sched = asyncio.create_task(scheduler_loop(), name="scheduler") if settings.scheduler else None
     yield
@@ -44,3 +47,5 @@ app.include_router(chat.router)
 app.include_router(files.router)
 app.include_router(studio.router)
 app.include_router(workspace.router)
+app.include_router(extras.router)
+app.include_router(extras.public)

@@ -5,6 +5,7 @@ import { Globe, SquareTerminal, FilePen, FolderOpen, ArrowLeft, ArrowRight, Rota
 import type { Task } from '@/types'
 import MockWebPage from './MockWebPage.vue'
 import FileIcon from '@/components/ui/FileIcon.vue'
+import LiveFilePreview from './LiveFilePreview.vue'
 import { highlight } from '@/composables/markdown'
 import { taskFileUrl } from '@/api/client'
 
@@ -56,13 +57,11 @@ function takeOver() {
 }
 const isLive = computed(() => props.task.live && evIndex.value === props.task.events.length - 1 && props.task.status === 'running')
 
-const kindToTab: Record<string, Tab> = { browser: 'browser', search: 'browser', terminal: 'terminal', python: 'terminal', editor: 'editor', file: 'files', email: 'editor', think: 'editor', http: 'terminal' }
-watch(ev, (e) => {
-  if (!e) return
-  // Live (backend) file writes carry the file content — show it in the editor rather than the file list.
-  if (e.kind === 'file' && e.output !== undefined && e.label !== 'Listing files') tab.value = 'editor'
-  else tab.value = kindToTab[e.kind] ?? 'browser'
-}, { immediate: true })
+const kindToTab: Record<string, Tab> = { browser: 'browser', search: 'browser', terminal: 'terminal', python: 'terminal', editor: 'editor', file: 'files', email: 'editor', think: 'editor', http: 'terminal', slides: 'files', chart: 'browser', site: 'files', agents: 'editor', app: 'editor' }
+/** File open in the Files tab's inline preview (decks, documents, sheets, web pages…). */
+const openFile = ref<string | null>(null)
+const canPreview = computed(() => isBackend.value && !props.readonly)
+const RICH = /\.(pptx|docx|pdf|xlsx|csv|html?|png|jpe?g|svg|md)$/i
 
 const tabs = [
   { id: 'browser' as Tab, label: 'Browser', icon: Globe },
@@ -161,6 +160,19 @@ const sandboxFiles = [
   { name: 'pricing.csv', type: 'csv' },
   { name: 'todo.md', type: 'md' },
 ]
+watch(ev, (e) => {
+  if (!e) return
+  // Live (backend) file writes carry the file content — show it in the editor rather than the file list.
+  const path = (e.detail ?? '').split(' · ')[0]
+  if (canPreview.value && (e.kind === 'slides' || (e.kind === 'file' && RICH.test(path) && !/\.md$/i.test(path))) && RICH.test(path)) {
+    tab.value = 'files'
+    openFile.value = path
+  } else if (canPreview.value && e.kind === 'site') {
+    tab.value = 'files'
+    openFile.value = liveFiles.value.find((f) => /(^|\/)index\.html?$/i.test(f.name))?.name ?? null
+  } else if (e.kind === 'file' && e.output !== undefined && e.label !== 'Listing files') tab.value = 'editor'
+  else tab.value = kindToTab[e.kind] ?? 'browser'
+}, { immediate: true })
 </script>
 
 <template>
@@ -221,8 +233,19 @@ const sandboxFiles = [
       <div v-else class="fl">
         <div class="section-label" style="padding: 12px 14px 6px">~/task</div>
         <div v-if="isBackend && !liveFiles.length" class="fl-row faint">No files yet</div>
-        <template v-if="isBackend">
-          <a v-for="f in liveFiles" :key="f.name" class="fl-row fl-link" :href="urlFor(f.name)" target="_blank" rel="noopener"><FileIcon :type="f.type" :size="15" /><span class="grow truncate">{{ f.name }}</span><ExternalLink class="fl-ext" /></a>
+        <div v-if="canPreview && openFile" class="fl-preview">
+          <div class="fl-pv-bar">
+            <button class="icon-btn icon-btn-sm" aria-label="Back to files" @click="openFile = null"><ArrowLeft /></button>
+            <FileIcon :type="ext(openFile)" :size="14" /><span class="grow truncate">{{ openFile }}</span>
+            <a class="icon-btn icon-btn-sm" :href="urlFor(openFile)" target="_blank" rel="noopener" title="Open in new tab" aria-label="Open in new tab"><ExternalLink /></a>
+          </div>
+          <div class="fl-pv-body"><LiveFilePreview :file-id="`${task.id}:${openFile}`" /></div>
+        </div>
+        <template v-else-if="isBackend">
+          <template v-for="f in liveFiles" :key="f.name">
+            <button v-if="canPreview" class="fl-row fl-link fl-btn" @click="openFile = f.name"><FileIcon :type="f.type" :size="15" /><span class="grow truncate">{{ f.name }}</span><a class="fl-ext-a" :href="urlFor(f.name)" target="_blank" rel="noopener" aria-label="Open in new tab" @click.stop><ExternalLink class="fl-ext" /></a></button>
+            <a v-else class="fl-row fl-link" :href="urlFor(f.name)" target="_blank" rel="noopener"><FileIcon :type="f.type" :size="15" /><span class="grow truncate">{{ f.name }}</span><ExternalLink class="fl-ext" /></a>
+          </template>
         </template>
         <div v-for="f in sandboxFiles" v-else :key="f.name" class="fl-row"><FileIcon :type="f.type" :size="15" /><span>{{ f.name }}</span></div>
       </div>
@@ -270,6 +293,42 @@ const sandboxFiles = [
 }
 .fl-link:hover .fl-ext {
   opacity: 1;
+}
+.fl {
+  position: relative;
+  height: 100%;
+  overflow: auto;
+}
+.fl-btn {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+}
+.fl-ext-a {
+  display: inline-grid;
+  place-items: center;
+  color: inherit;
+}
+.fl-preview {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  inset: 0;
+  background: var(--bg-elevated);
+}
+.fl-pv-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+  flex: none;
+}
+.fl-pv-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
 .computer {
   display: flex;

@@ -19,6 +19,9 @@ class ToolError(Exception):
 class ToolContext:
     task_id: str
     workdir: Path  # per-task sandbox directory; tools may not escape it
+    owner: str | None = None  # user the task belongs to (None in single-user mode)
+    # Runtime hook for spawn_subagents: (specs, step) -> merged findings. None inside sub-agents.
+    spawn: Callable[[list[dict[str, Any]]], Awaitable[str]] | None = None
 
 
 @dataclass

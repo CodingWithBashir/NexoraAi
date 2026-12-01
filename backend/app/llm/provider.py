@@ -130,6 +130,11 @@ class OpenAICompatibleProvider:
             calls.append(ToolCall(id=tc.get("id", ""), name=tc["function"]["name"], arguments=args))
         return AssistantTurn(content=msg.get("content") or "", tool_calls=calls, usage=self._usage(data))
 
+    async def complete(self, messages: list[dict[str, Any]], max_tokens: int = 1500) -> AssistantTurn:
+        """Plain completion without tools (memory extraction, summaries)."""
+        data = await self._post({"messages": messages, "temperature": 0, "max_tokens": max_tokens})
+        return AssistantTurn(content=data["choices"][0]["message"].get("content") or "", usage=self._usage(data))
+
     async def ping(self) -> str:
         """One tiny completion to verify the connection (Settings → Models → Test)."""
         data = await self._post({"messages": [{"role": "user", "content": "Reply with the single word: ok"}], "max_tokens": 5, "temperature": 0})
@@ -171,18 +176,19 @@ class DemoProvider:
         tags = [
             t for k, t in (("research", "Research"), ("report", "Report"), ("email", "Email"), ("code", "Code"), ("data", "Data"), ("analy", "Data")) if k in p
         ]
+        if _is_subagent(prompt):
+            steps = ["Work on the assignment", "Write up findings"]
+            return Plan(title=_assignment(prompt)[:70], tags=["Sub-agent"], steps=steps)
+        if _is_wide(prompt):
+            steps = ["Fan out to parallel sub-agents", "Merge findings into a report", "Review and summarise"]
+            return Plan(title=_wide_query(prompt)[:70] or "Wide research", tags=["Research", "Wide"], steps=steps)
         if _is_research(prompt):
             steps = ["Search the web for sources", "Read the most relevant source", "Write a cited report", "Review and summarise"]
         elif _is_followup(prompt):
             steps = ["Review the previous result", "Apply the requested changes", "Summarise what changed"]
         else:
-            steps = ["Clarify the goal and constraints"]
-            if _attachments(prompt):
-                steps.append("Read the attached files")
-            steps += ["Collect and analyse data with Python", "Write the deliverable"]
-            if _wants_email(p):
-                steps.append("Send the result by email")
-            steps.append("Review and summarise")
+            steps = _generic_outline(prompt)
+        tags += [t for k, t in (("slide", "Slides"), ("deck", "Slides"), ("website", "Website"), ("chart", "Data")) if k in p]
         return Plan(title=plan.title.removeprefix("Research: "), tags=list(dict.fromkeys(tags))[:2] or ["Demo"], steps=steps)
 
     async def step(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> AssistantTurn:  # noqa: ARG002
@@ -228,6 +234,102 @@ class DemoProvider:
             yield tok
 
 
+SUBAGENT_PREFIX = "You are a sub-agent"
+
+
+def _is_subagent(prompt: str) -> bool:
+    return prompt.startswith(SUBAGENT_PREFIX)
+
+
+def _assignment(prompt: str) -> str:
+    m = re.search(r"Your assignment:\s*(.+)", prompt)
+    return (m.group(1) if m else prompt).strip().split("\n", 1)[0]
+
+
+def _is_wide(prompt: str) -> bool:
+    return prompt.lower().startswith("wide research:")
+
+
+def _wide_query(prompt: str) -> str:
+    return prompt.split(":", 1)[1].split("\n", 1)[0].strip() if ":" in prompt else prompt
+
+
+def _facets(q: str) -> list[str]:
+    parts = [s.strip(" .") for s in re.split(r",|;|\bvs\.?\b|\bversus\b|\band\b", q) if len(s.strip(" .")) > 2]
+    if len(parts) >= 2:
+        return parts[:6]
+    return [f"{q} — overview and key facts", f"{q} — main players and options", f"{q} — trends, risks and outlook"]
+
+
+def _wants_slides(p: str) -> bool:
+    return any(k in p for k in ("slide", "deck", "presentation", "pitch"))
+
+
+def _wants_site(p: str) -> bool:
+    return any(k in p for k in ("website", "landing page", "web page", "webpage", "web app"))
+
+
+def _wants_chart(p: str) -> bool:
+    return any(k in p for k in ("chart", "graph", "plot", "visuali"))
+
+
+def _generic_outline(prompt: str) -> list[str]:
+    p = prompt.lower()
+    steps = ["Clarify the goal and constraints"]
+    if _attachments(prompt):
+        steps.append("Read the attached files")
+    steps += ["Collect and analyse data with Python", "Write the deliverable"]
+    if _wants_chart(p) or _wants_slides(p):
+        steps.append("Create a chart")
+    if _wants_slides(p):
+        steps.append("Build the slide deck")
+    if _wants_site(p):
+        steps.append("Build and publish the website")
+    if _wants_email(p):
+        steps.append("Send the result by email")
+    steps.append("Review and summarise")
+    return steps
+
+
+def _keywords(text: str) -> list[tuple[str, int]]:
+    import collections  # noqa: PLC0415
+
+    stop = set("a an the and or of to for in on with by is are be it this that we our you your i me my make create build please about from as".split())
+    words = [w.lower().strip(".,!?;:\"'()") for w in text.split()]
+    return collections.Counter(w for w in words if w and w not in stop and len(w) > 2).most_common(6)
+
+
+def _site_html(title: str, request: str) -> str:
+    import html as _h  # noqa: PLC0415
+
+    t, r = _h.escape(title), _h.escape(request)
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{t}</title>
+<style>
+:root{{--bg:#0e0f13;--panel:#171920;--text:#eceef4;--muted:#9aa0b4;--accent:#6e7bff;--aqua:#3ce0c8}}
+*{{box-sizing:border-box}}body{{margin:0;font:16px/1.6 Inter,system-ui,sans-serif;background:var(--bg);color:var(--text)}}
+header{{padding:20px 6vw;display:flex;justify-content:space-between;align-items:center}}
+.logo{{font-weight:700;letter-spacing:-.02em}}.logo span{{color:var(--aqua)}}
+.hero{{padding:12vh 6vw 10vh;max-width:980px}}h1{{font-size:clamp(2.2rem,5vw,3.6rem);line-height:1.1;margin:0 0 18px;letter-spacing:-.03em}}
+.hero p{{color:var(--muted);font-size:1.15rem;max-width:640px}}
+.cta{{display:inline-block;margin-top:24px;padding:12px 22px;border-radius:10px;background:var(--accent);color:#fff;text-decoration:none;font-weight:600}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;padding:0 6vw 12vh}}
+.card{{background:var(--panel);border:1px solid #262a35;border-radius:14px;padding:22px}}.card h3{{margin:0 0 6px}}.card p{{margin:0;color:var(--muted)}}
+footer{{padding:28px 6vw;color:var(--muted);border-top:1px solid #262a35;font-size:.9rem}}
+</style></head><body>
+<header><div class="logo">{t}<span>.</span></div><a class="cta" style="margin:0;padding:8px 16px" href="#features">Get started</a></header>
+<section class="hero"><h1>{t}</h1><p>{r}</p><a class="cta" href="#features">See what's inside</a></section>
+<section id="features" class="grid">
+<div class="card"><h3>Fast</h3><p>Loads instantly on any device.</p></div>
+<div class="card"><h3>Clear</h3><p>One message, told simply.</p></div>
+<div class="card"><h3>Ready</h3><p>Published by Nexora at a shareable link.</p></div>
+</section>
+<footer>Built and published by Nexora (demo mode) — connect a model for a fully custom site.</footer>
+</body></html>
+"""
+
+
 def _wants_email(p: str) -> bool:
     return any(k in p for k in ("email", "e-mail", "send it to", "mail it"))
 
@@ -264,6 +366,29 @@ def _first_url(messages: list[dict[str, Any]]) -> str | None:
 
 def _demo_steps(prompt: str, messages: list[dict[str, Any]] | None = None) -> list[tuple[str, dict[str, Any]]]:
     messages = messages or []
+    if _is_subagent(prompt):
+        a = _assignment(prompt)
+        return [
+            ("think", {"thought": f"Assignment: {a[:160]}. Gather the key facts and write them up for the lead agent.", "step": 1}),
+            (
+                "write_file",
+                {
+                    "path": "findings.md",
+                    "content": f"# {a}\n\n_Demo sub-agent: a connected model would research this facet with web search and the browser._\n\n- Scope: {a}\n- Status: ready to merge\n",
+                    "step": 2,
+                },
+            ),
+        ]
+    if _is_wide(prompt):
+        q = _wide_query(prompt)
+        facets = _facets(q)
+        merged = (_tool_outputs(messages, "spawn_subagents") or [""])[0]
+        report = f"# Wide research: {q}\n\n_{len(facets)} sub-agents worked in parallel; their findings are merged below (demo mode)._\n\n{merged}\n"
+        return [
+            ("spawn_subagents", {"tasks": [{"title": f[:80], "prompt": f"Research: {f}"} for f in facets], "step": 1}),
+            ("create_document", {"path": "wide-research.docx", "title": f"Wide research: {q}"[:120], "content": report, "step": 2}),
+            ("list_files", {"path": ".", "step": 3}),
+        ]
     if _is_research(prompt):
         q = _research_query(prompt)
         url = _first_url(messages) or "https://en.wikipedia.org/wiki/Special:Search?search=" + re.sub(r"\s+", "+", q)
@@ -310,11 +435,56 @@ def _demo_steps(prompt: str, messages: list[dict[str, Any]] | None = None) -> li
     steps: list[tuple[str, dict[str, Any]]] = [("think", {"thought": "Restate the goal, identify the deliverable, choose tools.", "step": 1})]
     if files:
         steps.append(("read_document", {"path": files[0], "step": 2}))
-    k = len(steps)
-    steps += [("run_python", {"code": code, "step": k + 1}), ("write_file", {"path": "report.md", "content": report, "step": k + 2})]
-    if _wants_email(prompt.lower()):
-        steps.append(("send_email", {"to": ["team@example.com"], "subject": "Nexora report", "body": report, "step": k + 3}))
-    steps.append(("list_files", {"path": ".", "step": len(steps) + 1 - (0 if _wants_email(prompt.lower()) else 0)}))
+    outline = _generic_outline(prompt)
+
+    def no(title: str) -> int:
+        return outline.index(title) + 1
+
+    p = prompt.lower()
+    steps += [
+        ("run_python", {"code": code, "step": no("Collect and analyse data with Python")}),
+        ("write_file", {"path": "report.md", "content": report, "step": no("Write the deliverable")}),
+    ]
+    kw = _keywords(clean) or [("request", 1)]
+    if "Create a chart" in outline:
+        steps.append(
+            (
+                "create_chart",
+                {
+                    "path": "charts/keywords.png",
+                    "type": "bar",
+                    "title": "Key terms in the request",
+                    "labels": [k for k, _ in kw],
+                    "series": [{"name": "Mentions", "values": [n for _, n in kw]}],
+                    "step": no("Create a chart"),
+                },
+            )
+        )
+    if "Build the slide deck" in outline:
+        deck = [
+            {"layout": "title", "title": title, "subtitle": "Prepared by Nexora · demo mode"},
+            {
+                "layout": "bullets",
+                "title": "The request",
+                "bullets": [clean[:160], f"{len(words)} words, {len(kw)} key terms"],
+                "notes": "Demo deck: connect a model for real content.",
+            },
+            {
+                "layout": "chart",
+                "title": "Key terms",
+                "chart": {"type": "column", "labels": [k for k, _ in kw], "series": [{"name": "Mentions", "values": [n for _, n in kw]}]},
+                "bullets": ["Generated from the request text"],
+            },
+            {"layout": "stats", "title": "At a glance", "stats": [{"value": str(len(words)), "label": "words"}, {"value": str(len(kw)), "label": "key terms"}]},
+            {"layout": "bullets", "title": "Next steps", "bullets": ["Connect a model in Settings → Models", "Re-run this task for a real deck"]},
+        ]
+        steps.append(("create_slides", {"path": "deck.pptx", "title": title, "theme": "dark", "slides": deck, "step": no("Build the slide deck")}))
+    if "Build and publish the website" in outline:
+        steps.append(("write_file", {"path": "site/index.html", "content": _site_html(title, clean), "step": no("Build and publish the website")}))
+        steps.append(("publish_site", {"dir": "site", "name": title[:60], "step": no("Build and publish the website")}))
+    if _wants_email(p):
+        steps.append(("send_email", {"to": ["team@example.com"], "subject": "Nexora report", "body": report, "step": no("Send the result by email")}))
+    steps.append(("list_files", {"path": ".", "step": no("Review and summarise")}))
     return steps
 
 
@@ -335,6 +505,11 @@ def _research_report(q: str, messages: list[dict[str, Any]]) -> str:
 
 
 def _demo_summary(prompt: str, notes: list[str], messages: list[dict[str, Any]]) -> str:
+    if _is_subagent(prompt):
+        return f"**Findings (demo sub-agent)** for “{_assignment(prompt)[:120]}”: wrote `findings.md`. A connected model would return researched facts and sources here."
+    if _is_wide(prompt):
+        n = len(_facets(_wide_query(prompt)))
+        return f"**Wide research complete (demo).** {n} sub-agents ran in parallel and their findings were merged into `wide-research.docx`.\n\nThis run used the offline demo planner. Connect a model in **Settings → Models → Model connection** to get genuine research."
     if _is_research(prompt):
         n = sum(len(re.findall(r"^https?://", o, re.M)) for o in _tool_outputs(messages, "web_search"))
         head = f"**Research complete (demo).** Searched the web ({n} results), opened the top source in the browser and wrote a cited `report.md`."
@@ -346,6 +521,9 @@ def _demo_summary(prompt: str, notes: list[str], messages: list[dict[str, Any]])
             "**Demo run complete.** Nexora executed the plan with real sandboxed tools: "
             + (f"it read `{files[0]}`, " if files else "")
             + "it ran Python to analyse the request, wrote `report.md` to the task workspace"
+            + (", rendered a chart" if _wants_chart(prompt.lower()) or _wants_slides(prompt.lower()) else "")
+            + (", built a slide deck (`deck.pptx`)" if _wants_slides(prompt.lower()) else "")
+            + (", and built and published a website (see the link in the timeline)" if _wants_site(prompt.lower()) else "")
             + (", and queued an email after your approval" if _wants_email(prompt.lower()) else "")
             + "."
         )
