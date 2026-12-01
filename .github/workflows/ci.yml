@@ -65,10 +65,23 @@ jobs:
       - name: Smoke-test the API image (health + real Chromium page load)
         run: |
           docker run -d --name api -p 8000:8000 nexora-api:ci
-          for i in $(seq 1 30); do curl -fsS localhost:8000/api/health && break; sleep 2; done
-          curl -fsS localhost:8000/api/health
-          curl -fsS -X POST localhost:8000/api/browser/ci/open -H 'content-type: application/json' \
-            -d '{"url":"https://example.com"}' | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['title'], d; print('browser ok:', d['title'])"
+          ok=""
+          for i in $(seq 1 45); do
+            if curl -fsS localhost:8000/api/health > /tmp/health.json 2>/dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          if [ -z "$ok" ]; then
+            echo "::error title=API did not become healthy::$(docker logs api 2>&1 | tail -c 1500 | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "health: $(cat /tmp/health.json)"
+          code=$(curl -sS -o /tmp/open.json -w '%{http_code}' -X POST localhost:8000/api/browser/ci/open \
+            -H 'content-type: application/json' -d '{"url":"https://example.com"}')
+          if [ "$code" != "200" ]; then
+            echo "::error title=Browser open failed (HTTP $code)::$(head -c 800 /tmp/open.json | tr '\n' ' ') | logs: $(docker logs api 2>&1 | tail -c 800 | tr '\n' ' ')"
+            exit 1
+          fi
+          python3 -c "import json; d=json.load(open('/tmp/open.json')); assert d['title'], d; print('browser ok:', d['title'])"
       - name: API logs
         if: always()
         run: docker logs api || true
