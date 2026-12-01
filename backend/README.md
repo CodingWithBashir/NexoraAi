@@ -28,6 +28,11 @@ With no model configured, the backend uses **`DemoProvider`**. It follows a fixe
 To use a real model, point the backend at any **OpenAI-compatible** Chat Completions API (OpenAI, OpenRouter, Together, Ollama, vLLM, …). Either set environment variables, or use **Settings → Models → Model connection** in the app. That page saves the connection and has a **Test connection** button (`POST /api/llm/test`).
 
 ```bash
+# Amazon Bedrock (API key):
+export NEXORA_BEDROCK_API_KEY=ABSK...          # or AWS_BEARER_TOKEN_BEDROCK
+export NEXORA_BEDROCK_REGION=us-east-1
+export NEXORA_BEDROCK_MODEL=us.amazon.nova-pro-v1:0
+# ...or any OpenAI-compatible API:
 export NEXORA_LLM_BASE_URL=https://api.openai.com/v1   # or http://localhost:11434/v1 for Ollama
 export NEXORA_LLM_API_KEY=sk-...
 export NEXORA_LLM_MODEL=gpt-4o-mini
@@ -55,7 +60,9 @@ export NEXORA_LLM_MODEL=gpt-4o-mini
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `NEXORA_LLM_BASE_URL` / `_API_KEY` / `_MODEL` | unset / unset / `gpt-4o-mini` | OpenAI-compatible model. Unset means demo mode. These can also be set in the app. |
+| `NEXORA_BEDROCK_API_KEY` / `_REGION` / `_MODEL` | unset / `us-east-1` / `us.amazon.nova-pro-v1:0` | Amazon Bedrock via the Converse API with a Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK` also works). No AWS SDK is needed. |
+| `NEXORA_LLM_BASE_URL` / `_API_KEY` / `_MODEL` | unset / unset / `gpt-4o-mini` | OpenAI-compatible model. With neither model set, Nexora runs in demo mode. Both can also be set in the app. |
+| `NEXORA_LLM_PROVIDER` | unset | `bedrock` makes Bedrock win when both are configured. |
 | `NEXORA_PRICE_INPUT` / `_OUTPUT` | `0.15` / `0.60` | USD per 1M tokens, used for cost accounting |
 | `NEXORA_AUTH` | `none` | `supabase` enables accounts |
 | `NEXORA_SUPABASE_URL` / `_ANON_KEY` / `_JWT_SECRET` | unset | Supabase project settings. The URL and anon key are sent to the frontend via `/api/auth/config`. |

@@ -220,8 +220,9 @@ class DemoProvider:
             "2. **Gather inputs** — relevant files, pages and notes from memory.\n"
             "3. **Draft the deliverable** — a first version you can react to quickly.\n"
             f"{extra}\n"
-            "To enable real responses, open **Settings → Models → Model connection** (or set `NEXORA_LLM_BASE_URL`, `NEXORA_LLM_API_KEY` "
-            "and `NEXORA_LLM_MODEL`) — any OpenAI-compatible API works, including a local Ollama server."
+            "To enable real responses, open **Settings → Models → Model connection** and paste an **Amazon Bedrock API key** "
+            "(or set `NEXORA_BEDROCK_API_KEY` and `NEXORA_BEDROCK_REGION`). Any OpenAI-compatible API works too "
+            "(`NEXORA_LLM_BASE_URL`, `NEXORA_LLM_API_KEY`, `NEXORA_LLM_MODEL`), including a local Ollama server."
         )
         for tok in re.findall(r"\S+\s*", text):
             yield tok
@@ -354,22 +355,89 @@ def _demo_summary(prompt: str, notes: list[str], messages: list[dict[str, Any]])
 
 
 def llm_connection() -> dict[str, Any]:
-    """Effective model connection: Settings (stored preferences) override environment variables."""
+    """Effective model connection: Settings (stored preferences) override environment variables.
+
+    ``provider`` is ``"openai"`` (OpenAI-compatible Chat Completions at ``baseUrl``) or ``"bedrock"``
+    (Amazon Bedrock Converse in ``region`` with a Bedrock API key). ``configured`` is False in demo mode.
+    """
     from ..store import store  # noqa: PLC0415 — avoid import cycle
 
     c = store.preferences.get("llm") or {}
-    if c.get("baseUrl"):
-        return {"baseUrl": str(c["baseUrl"]).rstrip("/"), "apiKey": c.get("apiKey") or "", "model": c.get("model") or settings.llm_model, "source": "settings"}
+    if c.get("provider") == "bedrock" and c.get("apiKey"):
+        return {
+            "provider": "bedrock",
+            "baseUrl": "",
+            "apiKey": c["apiKey"],
+            "model": c.get("model") or settings.bedrock_model,
+            "region": c.get("region") or settings.bedrock_region,
+            "source": "settings",
+            "configured": True,
+        }
+    if c.get("provider", "openai") == "openai" and c.get("baseUrl"):
+        return {
+            "provider": "openai",
+            "baseUrl": str(c["baseUrl"]).rstrip("/"),
+            "apiKey": c.get("apiKey") or "",
+            "model": c.get("model") or settings.llm_model,
+            "region": "",
+            "source": "settings",
+            "configured": True,
+        }
+    if settings.bedrock_api_key and (settings.llm_provider == "bedrock" or not settings.llm_base_url):
+        return {
+            "provider": "bedrock",
+            "baseUrl": "",
+            "apiKey": settings.bedrock_api_key,
+            "model": settings.bedrock_model,
+            "region": settings.bedrock_region,
+            "source": "env",
+            "configured": True,
+        }
     if settings.llm_base_url:
-        return {"baseUrl": settings.llm_base_url, "apiKey": settings.llm_api_key, "model": settings.llm_model, "source": "env"}
-    return {"baseUrl": "", "apiKey": "", "model": "", "source": None}
+        return {
+            "provider": "openai",
+            "baseUrl": settings.llm_base_url,
+            "apiKey": settings.llm_api_key,
+            "model": settings.llm_model,
+            "region": "",
+            "source": "env",
+            "configured": True,
+        }
+    return {"provider": "openai", "baseUrl": "", "apiKey": "", "model": "", "region": "", "source": None, "configured": False}
+
+
+def model_prices() -> tuple[float, float]:
+    """USD per 1M input/output tokens: explicit Settings prices > Bedrock preset for the model > env defaults."""
+    from ..store import store  # noqa: PLC0415
+
+    stored = store.preferences.get("llm") or {}
+    if stored.get("priceInput") or stored.get("priceOutput"):
+        return float(stored.get("priceInput") or settings.price_input), float(stored.get("priceOutput") or settings.price_output)
+    c = llm_connection()
+    if c["provider"] == "bedrock":
+        from .bedrock import PRESETS  # noqa: PLC0415
+
+        base = c["model"].split(".", 1)[1] if c["model"].split(".", 1)[0] in ("us", "eu", "apac", "global") else c["model"]
+        for p in PRESETS:
+            if p["id"] == c["model"] or p["id"].split(".", 1)[-1] == base or p["id"] == base:
+                return p["priceInput"], p["priceOutput"]
+    return settings.price_input, settings.price_output
+
+
+def make_provider(c: dict[str, Any], temperature: float = 0.2) -> Any:
+    """Build a provider for a connection dict (see ``llm_connection``)."""
+    if c.get("provider") == "bedrock":
+        from .bedrock import BedrockProvider  # noqa: PLC0415
+
+        return BedrockProvider(c["apiKey"], c.get("model") or settings.bedrock_model, c.get("region") or settings.bedrock_region, temperature=temperature)
+    return OpenAICompatibleProvider(c["baseUrl"], c.get("apiKey") or "", c.get("model") or settings.llm_model, temperature=temperature)
 
 
 def get_provider() -> LLMProvider:
     from ..store import store  # noqa: PLC0415
 
     c = llm_connection()
-    if c["baseUrl"]:
+    if c["configured"]:
         temp = float((store.preferences.get("modelConfig") or {}).get("temperature", 0.2))
-        return OpenAICompatibleProvider(c["baseUrl"], c["apiKey"], c["model"], temperature=temp)
+        return make_provider(c, temp)
     return DemoProvider()

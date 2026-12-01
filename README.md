@@ -18,7 +18,7 @@ npm install
 npm run dev            # http://localhost:5173, proxies /api to the backend
 ```
 
-With no model configured, the backend runs in **demo mode**. The planner is scripted, but the tools really run, so the whole agent loop works offline. Set `NEXORA_LLM_BASE_URL`, `NEXORA_LLM_API_KEY` and `NEXORA_LLM_MODEL` to use any OpenAI-compatible model. See [`backend/README.md`](backend/README.md).
+With no model configured, the backend runs in **demo mode**. The planner is scripted, but the tools really run, so the whole agent loop works offline. To use a real model, paste an **Amazon Bedrock API key** in **Settings → Models**, or set `NEXORA_BEDROCK_API_KEY` and `NEXORA_BEDROCK_REGION`. Any OpenAI-compatible model also works via `NEXORA_LLM_BASE_URL`, `NEXORA_LLM_API_KEY` and `NEXORA_LLM_MODEL`. See [`backend/README.md`](backend/README.md).
 
 The frontend also works without the backend. It falls back to labelled sample data and simulated task runs.
 

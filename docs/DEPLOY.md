@@ -8,7 +8,7 @@ Nexora has two parts:
 ## Option A: everything on one machine (Docker Compose)
 
 ```bash
-cp deploy/.env.example .env      # fill in NEXORA_LLM_* at least
+cp deploy/.env.example .env      # fill in NEXORA_BEDROCK_* (or NEXORA_LLM_*) at least
 docker compose up --build -d     # → http://localhost:8080
 ```
 
@@ -21,7 +21,7 @@ docker compose up --build -d     # → http://localhost:8080
 Build `backend/Dockerfile`. It installs Chromium for the browser tool, runs as a non-root user, honours `$PORT`, and exposes a health check at `/api/health`.
 
 - Mount a persistent volume at **`/data`**, or set `NEXORA_DATABASE_URL` for Postgres. Uploads and workspaces still need the disk.
-- Set the environment variables from `deploy/.env.example`, at least `NEXORA_LLM_*`. Also set **`NEXORA_CORS_ORIGINS=https://<your-app>.vercel.app`**.
+- Set the environment variables from `deploy/.env.example`, at least `NEXORA_BEDROCK_*` (or `NEXORA_LLM_*`). Also set **`NEXORA_CORS_ORIGINS=https://<your-app>.vercel.app`**.
 - For example, on Render: *New → Web Service → Docker*, root directory `backend`, add a Disk mounted at `/data`.
 
 ### 2. Deploy the web app on Vercel
@@ -61,7 +61,7 @@ The `docker` mode starts sibling containers and mounts the task folder by its pa
 
 ## Checklist
 
-- [ ] `NEXORA_LLM_*` set, and **Settings → Models → Test connection** reports success
+- [ ] `NEXORA_BEDROCK_*` or `NEXORA_LLM_*` set, and **Settings → Models → Test connection** reports success
 - [ ] `NEXORA_CORS_ORIGINS` matches the web app's origin (split deployments)
 - [ ] Persistent `/data` volume, or `NEXORA_DATABASE_URL`
 - [ ] Budgets set under **Settings → Models → Usage & limits**

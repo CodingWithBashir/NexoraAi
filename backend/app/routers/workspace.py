@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import platform
+import re
 import sys
 import time
 from datetime import datetime
@@ -15,7 +16,7 @@ from .. import auth
 from ..agent.runtime import get_runtime
 from ..auth import actor, current_user, require_user
 from ..config import settings
-from ..llm.provider import OpenAICompatibleProvider, get_provider, llm_connection
+from ..llm.provider import get_provider, llm_connection, make_provider, model_prices
 from ..schemas import MemoryFact, MemoryFactIn, ToolUpdate
 from ..store import store
 
@@ -57,18 +58,25 @@ def put_preferences(body: dict[str, Any]) -> dict:
 
 # ---------------------------------------------------------------- model connection (Settings → Models)
 def _public_connection() -> dict:
+    from ..llm.bedrock import PRESETS  # noqa: PLC0415
+
     c = llm_connection()
     stored = store.preferences.get("llm") or {}
     key = c["apiKey"]
     return {
+        "kind": c["provider"],  # "openai" | "bedrock"
         "baseUrl": c["baseUrl"],
         "model": c["model"],
+        "region": c["region"],
         "source": c["source"],  # "settings" | "env" | None (demo mode)
+        "configured": c["configured"],
         "hasKey": bool(key),
         "keyHint": f"••••{key[-4:]}" if len(key) >= 8 else ("••••" if key else ""),
-        "priceInput": float(stored.get("priceInput") or settings.price_input),
-        "priceOutput": float(stored.get("priceOutput") or settings.price_output),
+        "priceInput": model_prices()[0],
+        "priceOutput": model_prices()[1],
+        "customPrices": bool(stored.get("priceInput") or stored.get("priceOutput")),
         "provider": get_runtime().provider.name,
+        "bedrockPresets": PRESETS,
     }
 
 
@@ -79,42 +87,89 @@ def get_llm() -> dict:
 
 @router.put("/llm")
 def put_llm(body: dict[str, Any], request: Request) -> dict:
-    """Save the connection (empty ``baseUrl`` = back to env/demo). An omitted ``apiKey`` keeps the stored key."""
+    """Save the connection. ``kind`` picks the provider; an omitted ``apiKey`` keeps the stored key
+    (only while the provider kind stays the same). An empty ``baseUrl`` (OpenAI) or key (Bedrock) = demo/env."""
     cur = dict(store.preferences.get("llm") or {})
+    kind = str(body.get("kind") or cur.get("provider") or "openai")
+    if kind not in ("openai", "bedrock"):
+        raise HTTPException(422, "kind must be openai or bedrock")
+    if kind != cur.get("provider", "openai"):
+        cur.pop("apiKey", None)  # never reuse a key across providers
+    cur["provider"] = kind
     if "baseUrl" in body:
         cur["baseUrl"] = str(body["baseUrl"] or "").strip().rstrip("/")
     if "model" in body:
         cur["model"] = str(body["model"] or "").strip()
+    if "region" in body:
+        region = str(body["region"] or "").strip()
+        if region and not re.fullmatch(r"[a-z]{2}(-gov)?-[a-z]+-\d", region):
+            raise HTTPException(422, "Region looks wrong (e.g. us-east-1)")
+        cur["region"] = region
     if body.get("apiKey") is not None:
         cur["apiKey"] = str(body["apiKey"]).strip()
     for k in ("priceInput", "priceOutput"):
         if body.get(k) is not None:
             cur[k] = float(body[k])
-    if not cur.get("baseUrl"):
+    if kind == "openai" and not cur.get("baseUrl"):
         cur.pop("apiKey", None)
     store.preferences["llm"] = cur
     get_runtime().provider = get_provider()  # new tasks use the new connection immediately
-    store.log("info", "models", f"model connection updated ({cur.get('baseUrl') or 'demo'} · {cur.get('model') or '-'})", actor(request))
+    where = f"Bedrock {cur.get('region') or settings.bedrock_region}" if kind == "bedrock" else (cur.get("baseUrl") or "demo")
+    store.log("info", "models", f"model connection updated ({where} · {cur.get('model') or '-'})", actor(request))
     store.save()
     return _public_connection()
+
+
+def _candidate(body: dict[str, Any]) -> dict[str, Any]:
+    """Connection to test: posted values over saved ones (a missing key reuses the saved key of the same kind)."""
+    c = llm_connection()
+    kind = str(body.get("kind") or c["provider"])
+    same = kind == c["provider"]
+    key = body.get("apiKey") or (c["apiKey"] if same else "")
+    if kind == "bedrock":
+        return {
+            "provider": "bedrock",
+            "apiKey": key,
+            "model": body.get("model") or (c["model"] if same else "") or settings.bedrock_model,
+            "region": body.get("region") or (c["region"] if same else "") or settings.bedrock_region,
+        }
+    return {
+        "provider": "openai",
+        "baseUrl": str(body.get("baseUrl") or (c["baseUrl"] if same else "")).rstrip("/"),
+        "apiKey": key,
+        "model": body.get("model") or c["model"] or settings.llm_model,
+    }
 
 
 @router.post("/llm/test")
 async def test_llm(body: dict[str, Any] | None = None) -> dict:
     """Verify a connection. Uses the posted values when given, otherwise the saved ones."""
-    body = body or {}
-    c = llm_connection()
-    base = str(body.get("baseUrl") or c["baseUrl"]).rstrip("/")
-    if not base:
+    cand = _candidate(body or {})
+    if cand["provider"] == "bedrock" and not cand["apiKey"]:
+        return {"ok": False, "message": "Enter your Bedrock API key."}
+    if cand["provider"] == "openai" and not cand["baseUrl"]:
         return {"ok": False, "message": "No base URL — Nexora is in demo mode."}
-    key = body["apiKey"] if body.get("apiKey") else c["apiKey"]
-    model = str(body.get("model") or c["model"])
     started = time.monotonic()
     try:
-        reply = await OpenAICompatibleProvider(base, key, model).ping()
+        reply = await make_provider(cand, 0).ping()
     except Exception as e:  # noqa: BLE001 — report any failure to the UI
-        return {"ok": False, "message": str(e).splitlines()[0][:300] or type(e).__name__}
-    return {"ok": True, "message": f"{model} replied “{reply[:40]}” in {time.monotonic() - started:.1f}s"}
+        return {"ok": False, "message": str(e).splitlines()[0][:400] or type(e).__name__}
+    return {"ok": True, "message": f"{cand['model']} replied “{reply[:40]}” in {time.monotonic() - started:.1f}s"}
+
+
+@router.post("/llm/models")
+async def list_llm_models(body: dict[str, Any] | None = None) -> dict:
+    """Bedrock: the models/inference profiles the key can list (falls back to presets in the UI)."""
+    from ..llm.bedrock import BedrockProvider  # noqa: PLC0415
+
+    cand = _candidate(body or {})
+    if cand["provider"] != "bedrock" or not cand["apiKey"]:
+        return {"models": [], "message": "Model listing is available for Amazon Bedrock with an API key."}
+    try:
+        models = await BedrockProvider(cand["apiKey"], cand["model"], cand["region"]).list_models()
+    except Exception as e:  # noqa: BLE001
+        return {"models": [], "message": str(e).splitlines()[0][:300]}
+    return {"models": models, "message": f"{len(models)} models and inference profiles in {cand['region']}"}
 
 
 @router.get("/usage")
@@ -321,7 +376,7 @@ def health() -> dict:
     return {
         "status": "ok",
         "provider": rt.provider.name,
-        "llm": {"configured": bool(c["baseUrl"]), "model": c["model"] or None},
+        "llm": {"configured": c["configured"], "kind": c["provider"], "model": c["model"] or None},
         "auth": settings.auth,
         "uptime": round(time.time() - STARTED),
     }
@@ -350,8 +405,10 @@ def diagnostics() -> dict:
             {"name": "Agent runtime", "status": "operational", "detail": f"{sum(rt.is_running(t.id) for t in store.tasks)} active run(s)"},
             {
                 "name": "LLM provider",
-                "status": "operational" if c["baseUrl"] else "degraded",
-                "detail": c["model"] if c["baseUrl"] else "demo mode — no model configured",
+                "status": "operational" if c["configured"] else "degraded",
+                "detail": (f"Amazon Bedrock · {c['region']} · {c['model']}" if c["provider"] == "bedrock" else c["model"])
+                if c["configured"]
+                else "demo mode — no model configured",
             },
             {"name": "Web search", "status": "operational", "detail": "SearXNG" if settings.search_url else "DuckDuckGo (default)"},
             {"name": "Browser", "status": "operational" if b.enabled else "degraded", "detail": b.unavailable_reason or "Playwright · Chromium"},

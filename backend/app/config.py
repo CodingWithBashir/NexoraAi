@@ -22,6 +22,11 @@ class Settings:
     llm_base_url: str = field(default_factory=lambda: _env("LLM_BASE_URL", "").rstrip("/"))
     llm_api_key: str = field(default_factory=lambda: _env("LLM_API_KEY", ""))
     llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", "gpt-4o-mini"))
+    # "openai" (any OpenAI-compatible API, above) or "bedrock" (Amazon Bedrock with a Bedrock API key).
+    llm_provider: str = field(default_factory=lambda: _env("LLM_PROVIDER", "").lower())
+    bedrock_api_key: str = field(default_factory=lambda: _env("BEDROCK_API_KEY", os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "")))
+    bedrock_region: str = field(default_factory=lambda: _env("BEDROCK_REGION", os.environ.get("AWS_REGION", "us-east-1")))
+    bedrock_model: str = field(default_factory=lambda: _env("BEDROCK_MODEL", "us.amazon.nova-pro-v1:0"))
 
     # Tool limits
     python_timeout: float = field(default_factory=lambda: float(_env("PYTHON_TIMEOUT", "20")))
@@ -62,7 +67,7 @@ class Settings:
 
     @property
     def llm_enabled(self) -> bool:
-        return bool(self.llm_base_url)
+        return bool(self.llm_base_url) or bool(self.bedrock_api_key)
 
 
 settings = Settings()

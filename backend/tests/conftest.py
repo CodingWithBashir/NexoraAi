@@ -7,6 +7,8 @@ os.environ.setdefault("NEXORA_WORKSPACE", os.path.join(_tmp, "workspace"))
 os.environ["NEXORA_STATE_FILE"] = ""
 os.environ["NEXORA_DEMO_DELAY"] = "0"
 os.environ.pop("NEXORA_LLM_BASE_URL", None)
+for _k in ("AWS_BEARER_TOKEN_BEDROCK", "NEXORA_BEDROCK_API_KEY", "NEXORA_LLM_PROVIDER"):
+    os.environ.pop(_k, None)
 os.environ["NEXORA_SCHEDULER"] = "off"
 os.environ.setdefault("NEXORA_HTTP_TIMEOUT", "3")  # web tools fail fast in offline CI
 

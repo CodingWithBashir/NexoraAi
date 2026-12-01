@@ -20,7 +20,7 @@ from typing import Any
 from ..config import settings
 from ..events import bus
 from ..files import copy_attachments
-from ..llm.provider import STEER_PREFIX, LLMProvider, get_provider
+from ..llm.provider import STEER_PREFIX, LLMProvider, get_provider, model_prices
 from ..schemas import (
     ApprovalRequest,
     Artifact,
@@ -206,9 +206,7 @@ class AgentRuntime:
     def _charge(self, t: Task, usage: dict[str, int]) -> None:
         if not usage:
             return
-        conn = store.preferences.get("llm") or {}
-        p_in = float(conn.get("priceInput") or settings.price_input)
-        p_out = float(conn.get("priceOutput") or settings.price_output)
+        p_in, p_out = model_prices()
         cost = usage.get("input", 0) / 1e6 * p_in + usage.get("output", 0) / 1e6 * p_out
         t.usage = t.usage or Usage()
         t.usage.input_tokens += usage.get("input", 0)
